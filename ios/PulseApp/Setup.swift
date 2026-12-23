@@ -1,0 +1,167 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct Setup: View {
+    @ObservedObject var model: Telemetry
+    @State private var importing = false
+    @State private var deleting = false
+    @FocusState private var editing: Bool
+    private let steps = [
+        "Eşleştirme kaydı", "Yerel ağ ve TCP", "Lockdown · TLS ve UDID",
+        "CoreDevice Proxy", "RSD · Instruments", "DVT kanalı", "Telemetri akışı"
+    ]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle(isOn: Binding(get: { model.mock }, set: { model.setMock($0) })) {
+                        Label("Mock modu", systemImage: "waveform")
+                    }
+                } footer: {
+                    Text("Kare ve güç verilerini çevrimdışı üretir. Pil ve termal durum cihazdan okunur.")
+                }
+                Section("Eşleştirme") {
+                    Button { importing = true } label: {
+                        Label(model.paired ? "Kaydı değiştir" : "Pairing dosyası seç", systemImage: "doc.badge.plus")
+                    }
+                    if model.paired {
+                        Label("Kayıt cihazda saklanıyor", systemImage: "checkmark.shield.fill")
+                            .font(.subheadline)
+                        Button("Kaydı sil", role: .destructive) { deleting = true }
+                    }
+                }
+                .disabled(model.running)
+                Section {
+                    HStack {
+                        Text("Tünel IP")
+                        TextField("10.7.0.1", text: $model.address)
+                            .multilineTextAlignment(.trailing)
+                            .keyboardType(.asciiCapable)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .focused($editing)
+                    }
+                    HStack {
+                        Text("Lockdown portu")
+                        TextField("62078", text: $model.port)
+                            .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                            .focused($editing)
+                    }
+                } header: { Text("Uç nokta") } footer: {
+                    Text("Aynı iPhone’un lockdownd ve dinamik servis portlarına ulaşan bir yol gerekir. Pulse VPN başlatmaz.")
+                }
+                .disabled(model.running)
+                Section {
+                    if model.running {
+                        Button("Durdur", role: .destructive) { model.stop() }
+                    } else {
+                        Button { editing = false; model.connect() } label: {
+                            Label("Bağlantıyı test et ve izle", systemImage: "play.fill").bold()
+                        }
+                    }
+                    if model.mock {
+                        Text("Mock açık · Ağ testi yapılmadı.").foregroundStyle(.orange)
+                    } else {
+                        ForEach(1...steps.count, id: \.self) { n in
+                            HStack {
+                                let current = n == model.stage
+                                let done = n < model.stage || (current && model.error == 0 &&
+                                    (n == steps.count || !model.running))
+                                if current && model.error != 0 {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                                } else if current && !done {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(done ? Color.pulse : .secondary)
+                                }
+                                Text(steps[n - 1]).font(.subheadline)
+                            }
+                        }
+                    }
+                    if model.error != 0 {
+                        Text("E\(model.error) · \(diagnosis(model.error)) \(model.detail)")
+                            .foregroundStyle(.orange).font(.callout)
+                        if model.error == 201 {
+                            Link("Ayarları aç", destination: URL(string: UIApplication.openSettingsURLString)!)
+                        }
+                    }
+                    if model.sample.warning != 0 {
+                        Text("E\(model.sample.warning) · \(diagnosis(model.sample.warning)) Toplu FPS yedeğine geçildi.")
+                            .font(.callout).foregroundStyle(.orange)
+                    }
+                    if model.sample.power == -1 {
+                        Text("Güç · Diagnostics Relay pil akımını veya voltajını iletmedi.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    if model.sample.source > 0 {
+                        Button("Canlı paneli aç") { model.tab = 0 }
+                    }
+                } header: { Text("Tanılama") }
+            }
+            .navigationTitle("Kurulum")
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Bitti") { editing = false }
+                }
+            }
+            .confirmationDialog("Eşleştirme kaydı silinsin mi?", isPresented: $deleting) {
+                Button("Sil", role: .destructive) { model.removeRecord() }
+            }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
+                switch result {
+                case .success(let url): model.importRecord(url)
+                case .failure: model.fail(100)
+                }
+            }
+        }
+    }
+}
+
+private func diagnosis(_ code: Int32) -> String {
+    switch code {
+    case 100: return "Dosya okunamadı veya kaydedilemedi. Kaydı yeniden seçin."
+    case 101: return "Dosya 1 MiB sınırını aşıyor."
+    case 102: return "Geçerli bir .mobiledevicepairing plist dosyası seçin."
+    case 103: return "HostID veya SystemBUID geçersiz."
+    case 104: return "UDID biçimi geçersiz."
+    case 105: return "Cihaz, host veya kök sertifikası geçersiz."
+    case 106: return "Host anahtarı okunamadı veya sertifikayla uyuşmuyor."
+    case 200: return "Sayısal IPv4 / IPv6 adresi ve 1–65535 arası port girin."
+    case 201: return "Yerel ağ erişimi engellendi. Ayarlar’dan izin verip tekrar deneyin."
+    case 203: return "TCP bağlantısı kurulamadı."
+    case 204: return "TCP zaman aşımı. Tüneli ve portu kontrol edin."
+    case 300: return "Lockdown oturumu zaman aşımına uğradı."
+    case 301: return "Lockdown yanıtı eksik veya bozuk."
+    case 302: return "Lockdown isteği reddetti veya TLS sunmadı."
+    case 303: return "TLS el sıkışması başarısız."
+    case 304: return "Sunucu sertifikası pairing kaydıyla uyuşmuyor."
+    case 305: return "HostID reddedildi. Eşleştirmeyi yenileyin."
+    case 306: return "Cihazın kilidini açın."
+    case 307: return "Cihaz UDID doğrulaması başarısız."
+    case 400: return "CoreDevice zaman aşımı."
+    case 402: return "Servis başlatılamadı. Geliştirici Modu’nu kontrol edin."
+    case 403: return "Dinamik servis portuna erişilemiyor."
+    case 404: return "CoreDevice tünel görüşmesi başarısız."
+    case 405: return "Uygulama içi TCP adaptörü başlatılamadı."
+    case 410: return "RSD zaman aşımı."
+    case 411: return "RSD portuna erişilemiyor."
+    case 412: return "RemoteXPC görüşmesi başarısız."
+    case 413: return "Instruments ilan edilmedi. Geliştirici disk görüntüsünü kontrol edin."
+    case 500: return "İzleme yapılandırması oluşturulamadı."
+    case 501: return "DVT görüşmesi zaman aşımı."
+    case 502: return "DVT servisine bağlanılamadı."
+    case 503: return "Grafik kanalı açılamadı."
+    case 504: return "FPS örneklemesi başlatılamadı."
+    case 505: return "Grafik kanalından veri gelmedi."
+    case 506: return "Grafik akışı kesildi."
+    case 511: return "CoreProfile bağlantısı kesildi."
+    case 512: return "DTX mesaj biçimi desteklenmiyor."
+    case 513: return "CoreProfile isteği reddedildi."
+    case 514: return "Ekran kare olayları alınamadı."
+    case 900: return "Rust çalışma zamanı başlatılamadı."
+    default: return "Telemetri çekirdeği durdu."
+    }
+}

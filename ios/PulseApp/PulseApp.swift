@@ -1,0 +1,35 @@
+import SwiftUI
+
+@main
+struct PulseApp: App {
+    @StateObject private var model = Telemetry()
+    @Environment(\.scenePhase) private var phase
+
+    var body: some Scene {
+        WindowGroup {
+            TabView(selection: $model.tab) {
+                Dashboard(model: model, hud: model.hud)
+                    .tabItem { Label("Canlı", systemImage: "waveform.path.ecg") }.tag(0)
+                Setup(model: model)
+                    .tabItem { Label("Kurulum", systemImage: "slider.horizontal.3") }.tag(1)
+            }
+            .preferredColorScheme(.dark)
+            .tint(.pulse)
+            .onChange(of: phase) { _, next in
+                model.setForeground(next != .background)
+            }
+        }
+    }
+}
+
+extension Color {
+    static let pulse = Color(red: 0.26, green: 0.94, blue: 0.76)
+    static let canvas = Color(red: 0.035, green: 0.047, blue: 0.067)
+    static let panel = Color(red: 0.082, green: 0.103, blue: 0.137)
+}
+
+extension Double {
+    func reading(_ places: Int = 0) -> String {
+        isFinite ? String(format: "%.*f", places, self) : "—"
+    }
+}
