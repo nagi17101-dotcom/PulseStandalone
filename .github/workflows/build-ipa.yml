@@ -1,0 +1,58 @@
+name: Pulse unsigned IPA
+"on":
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust for iOS
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios
+          rustup default stable
+          rustc -Vv
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Test Rust, check dependencies and create PulseDVT.xcframework
+        run: bash scripts/build-core.sh
+      - name: Validate sources and generate Pulse.xcodeproj
+        run: |
+          brew list --versions xcodegen >/dev/null || brew install xcodegen
+          ruby -ryaml -e 'ARGV.each { |p| YAML.parse_file(p) }' project.yml .github/workflows/build-ipa.yml
+          python3 scripts/verify.py sources
+          plutil -lint ios/PulseApp/Info.plist ios/PulseApp/PrivacyInfo.xcprivacy
+          xcodegen generate --spec project.yml
+          xcodebuild -list -project Pulse.xcodeproj
+      - name: Build unsigned application for iPhone
+        run: |
+          xcodebuild -project Pulse.xcodeproj -scheme Pulse -configuration Release \
+            -destination 'generic/platform=iOS' -sdk iphoneos \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Verify application and zip Payload
+        run: bash scripts/package.sh
+      - name: Upload Pulse-unsigned.ipa
+        uses: actions/upload-artifact@v7
+        with:
+          name: Pulse-unsigned
+          path: build/Pulse-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Preserve exact Rust dependency resolution
+        uses: actions/upload-artifact@v7
+        with:
+          name: Pulse-Cargo-lock
+          path: rust/pulse-dvt-core/Cargo.lock
+          if-no-files-found: error
