@@ -7,6 +7,12 @@ target=aarch64-apple-ios
 export CARGO_TARGET_DIR="$root/build/cargo"
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 mkdir -p build
+# Inspect rustc's own LLVM objects with the matching reader. Apple's nm
+# may lag the LLVM version used to build compiler_builtins.
+rustup component add llvm-tools-preview
+host="$(rustc -vV | sed -n 's/^host: //p')"
+nm="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-nm"
+test -x "$nm"
 (
   cd "$crate"
   if [[ ! -f Cargo.lock ]]; then cargo generate-lockfile; fi
@@ -17,13 +23,13 @@ mkdir -p build
   fi
   grep '^ring v' "$root/build/dependencies.txt"
   cargo test --locked --lib
-  SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" cargo build --locked --release --target "$target" --lib
+  CARGO_PROFILE_RELEASE_LTO=off SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" cargo build --locked --release --target "$target" --lib
 )
 lib="$CARGO_TARGET_DIR/$target/release/libpulse_dvt.a"
 xcrun lipo "$lib" -verify_arch arm64
-xcrun nm -gU "$lib" > build/symbols.txt
+"$nm" --extern-only --defined-only "$lib" > build/symbols.txt
 for name in pulse_validate pulse_start pulse_mock pulse_snapshot pulse_stop; do
-  grep -E "[[:space:]]_${name}$" build/symbols.txt
+  grep -E "[[:space:]]_?${name}$" build/symbols.txt
 done
 xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -x objective-c -fsyntax-only \
   -I "$crate/include" ios/PulseApp/Pulse-Bridging-Header.h
