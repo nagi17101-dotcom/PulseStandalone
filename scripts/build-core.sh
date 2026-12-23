@@ -20,7 +20,7 @@ mkdir -p build
   SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" cargo build --locked --release --target "$target" --lib
 )
 lib="$CARGO_TARGET_DIR/$target/release/libpulse_dvt.a"
-xcrun lipo -verify_arch arm64 "$lib"
+xcrun lipo "$lib" -verify_arch arm64
 xcrun nm -gU "$lib" > build/symbols.txt
 for name in pulse_validate pulse_start pulse_mock pulse_snapshot pulse_stop; do
   grep -E "[[:space:]]_${name}$" build/symbols.txt

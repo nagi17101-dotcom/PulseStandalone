@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$PWD/build/DerivedData/Build/Products/Release-iphoneos/Pulse.app"
 test -x "$app/Pulse"
-xcrun lipo -verify_arch arm64 "$app/Pulse"
+xcrun lipo "$app/Pulse" -verify_arch arm64
 plutil -lint "$app/Info.plist"
 if codesign -d "$app" 2>/dev/null; then
   echo "Expected an unsigned app" >&2
