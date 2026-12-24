@@ -115,13 +115,17 @@ struct Setup: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if model.sample.source > 0 {
-                        Button("Canlı paneli aç") { model.tab = 0 }
+                        Button("Canlı paneli aç") {
+                            model.setup = false
+                            model.tab = 0
+                        }
                     }
                 } header: { Text("Tanılama") }
             }
             .navigationTitle("Kurulum")
             .scrollDismissesKeyboard(.interactively)
             .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Kapat") { model.setup = false } }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Bitti") { editing = nil }

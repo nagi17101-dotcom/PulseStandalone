@@ -12,7 +12,8 @@ struct Point: Identifiable {
 final class Telemetry: ObservableObject {
     let hud = PictureInPicture()
     let recorder = Recorder()
-    @Published var tab = 1
+    @Published var tab = 0
+    @Published var setup = false
     @Published private(set) var appName = ""
     @Published var address = UserDefaults.standard.string(forKey: "address") ?? "10.7.0.1"
     @Published var port = UserDefaults.standard.string(forKey: "pairingPort") ?? ""
@@ -46,7 +47,6 @@ final class Telemetry: ObservableObject {
     init() {
         UIDevice.current.isBatteryMonitoringEnabled = true
         paired = pulse_validate(record.path) == 0
-        if paired { tab = 0 }
         hud.onStop = { [weak self] in
             guard let self, !self.foreground else { return }
             self.stop()
@@ -64,12 +64,15 @@ final class Telemetry: ObservableObject {
     }
 
     func setForeground(_ value: Bool) {
+        guard foreground != value else { return }
         foreground = value
+        recorder.visible = value
         if !value && !hud.presenting {
             recorder.finish("PiP kapalıyken arka plana alındı")
             stop()
         }
         if value { localReadings() }
+        if timer != nil { schedule() }
     }
 
     // Connect without a tap on launch and on every return, unless the user stopped it.
@@ -108,6 +111,7 @@ final class Telemetry: ObservableObject {
     }
 
     private func localReadings() {
+        let thermal: String, battery: String
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: thermal = "Normal"
         case .fair: thermal = "Ilık"
@@ -124,6 +128,8 @@ final class Telemetry: ObservableObject {
         default: status = "Bilinmiyor"
         }
         battery = device.batteryLevel < 0 ? "—" : "%\(Int((device.batteryLevel * 100).rounded())) · \(status)"
+        if thermal != self.thermal { self.thermal = thermal }
+        if battery != self.battery { self.battery = battery }
     }
 
     func importRecord(_ url: URL) {
@@ -215,6 +221,7 @@ final class Telemetry: ObservableObject {
         mock = true
         running = true
         beginPolling()
+        setup = false
         tab = 0
     }
 
@@ -343,18 +350,24 @@ final class Telemetry: ObservableObject {
     }
 
     private func beginPolling() {
-        let clock = Timer(timeInterval: 1.0 / 3, repeats: true) { [weak self] _ in
+        schedule()
+        poll()
+    }
+
+    // Behind a game only PiP is visible, and most of its values change once a second.
+    private func schedule() {
+        timer?.invalidate()
+        let clock = Timer(timeInterval: foreground ? 1.0 / 3 : 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
-        clock.tolerance = 0.025
+        clock.tolerance = foreground ? 0.03 : 0.1
         timer = clock
         RunLoop.main.add(clock, forMode: .common)
-        poll()
     }
 
     private func poll() {
         let value = pulse_snapshot()
-        if !mock { stage = max(stage, Int(value.stage)) }
+        if !mock && value.stage > stage { stage = Int(value.stage) }
         if value.error != 0 {
             if value.stage == 2 {
                 var message = [CChar](repeating: 0, count: 256)
@@ -369,15 +382,28 @@ final class Telemetry: ObservableObject {
             }
             return
         }
-        localReadings()
         if value.source > 0 {
             retries = 0
-            if openPanel && !mock { tab = 0 }
+            if openPanel && !mock {
+                setup = false
+                tab = 0
+            }
             openPanel = false
         }
         var name = [CChar](repeating: 0, count: 128)
         pulse_app_name(&name, 128)
         let current = String(cString: name)
+        // Always collect them, so that a new recording starts without old frames.
+        var frames = [Double](repeating: 0, count: 4096)
+        let received = Int(pulse_frames(&frames, 4096))
+        frames.removeLast(4096 - received)
+        if value.source > 0 { recorder.add(value, app: current, frames: frames) }
+        if (tab == 0 && foreground) || hud.presenting {
+            hud.render(value, recording: recorder.seconds)
+        }
+        // Publishing redraws every screen, so skip it while nobody sees them.
+        guard foreground else { return }
+        localReadings()
         if current != appName { appName = current }
         if value.source != sample.source { history.removeAll() }
         if value.fps.isFinite && value.sequence != sample.sequence {
@@ -385,14 +411,6 @@ final class Telemetry: ObservableObject {
             if history.count > 90 { history.removeFirst() }
         }
         sample = value
-        // Always collect them, so that a new recording starts without old frames.
-        var frames = [Double](repeating: 0, count: 4096)
-        let received = Int(pulse_frames(&frames, 4096))
-        frames.removeLast(4096 - received)
-        if value.source > 0 { recorder.add(value, app: appName, frames: frames) }
-        if (tab == 0 && foreground) || hud.presenting {
-            hud.render(value, recording: recorder.elapsed)
-        }
     }
 }
 

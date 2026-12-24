@@ -117,11 +117,13 @@ impl Load {
             let Some(all) = row.get("Processes").and_then(Value::as_dictionary) else { continue };
             let usage = self.usage(all);
             let app = self.choose(&usage);
+            let own = usage.iter().find(|u| u.pid == self.own).map_or(f64::NAN, |u| u.cpu);
             let name = app.and_then(|a| self.apps.get(&a.pid)).cloned();
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
             guard.app = name;
             let s = &mut guard.sample;
             s.app_ram = app.map_or(f64::NAN, |a| a.bytes / 1_048_576.0);
+            s.own_cpu = if self.count > 0 { (own / self.count as f64).clamp(0.0, 100.0) } else { f64::NAN };
             s.app_cpu = app.filter(|_| self.count > 0)
                 .map_or(f64::NAN, |a| (a.cpu / self.count as f64).clamp(0.0, 100.0));
         }
@@ -249,7 +251,8 @@ mod tests {
         let row = archive(Value::Array(vec![
             dict(vec![("PerCPUUsage", Value::Array(vec![core(20.0), core(60.0)]))]),
             dict(vec![("Processes", dict(vec![
-                ("7", Value::Array(vec![1_048_576_000i64.into(), 50.0.into()]))]))]),
+                ("7", Value::Array(vec![1_048_576_000i64.into(), 50.0.into()])),
+                ("9", Value::Array(vec![1i64.into(), 3.0.into()]))]))]),
         ]));
         let gpu = archive(dict(vec![("Device Utilization %", 88i64.into()),
             ("Renderer Utilization %", 80i64.into()), ("Tiler Utilization %", 39i64.into())]));
@@ -263,6 +266,7 @@ mod tests {
         assert_eq!((s.cpu, s.cores, s.core0, s.core1), (40.0, 2, 20.0, 60.0));
         assert!(s.core2.is_nan());
         assert_eq!((s.app_cpu, s.app_ram), (25.0, 1000.0));
+        assert_eq!(s.own_cpu, 1.5);
         assert_eq!((s.gpu, s.renderer, s.tiler), (88.0, 80.0, 39.0));
         assert_eq!(guard.app.as_deref(), Some("Game"));
     }

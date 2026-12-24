@@ -14,6 +14,8 @@ typedef struct {
     double live_w, live_error, system_w;
     // Estimated clocks (MHz), power (W) and temperatures. None of these has a sensor.
     double e_mhz, p_mhz, gpu_mhz, e_w, p_w, gpu_w, cpu_c, gpu_c;
+    // Pulse itself, percent of all cores.
+    double own_cpu;
     double core0, core1, core2, core3, core4, core5, core6, core7;
     uint64_t sequence, ticks, readings;
     int32_t stage, error, detail, source, power, warning, load, cores;

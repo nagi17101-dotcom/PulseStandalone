@@ -15,20 +15,22 @@ struct Dashboard: View {
                     Label("Pulse", systemImage: "waveform.path.ecg").font(.title.bold())
                     Spacer()
                     Text(model.source).font(.caption.bold()).foregroundStyle(accent)
+                    Button { model.setup = true } label: { Image(systemName: "gearshape") }
+                        .foregroundStyle(.secondary).accessibilityLabel("Kurulum")
                 }
                 if !model.running {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(model.error == 0 ? "Ölçüme başla" : "Bağlantı durdu · E\(model.error)")
                             .font(.title2.bold())
-                        Text(model.paired ? "Clash Mi bağlı olmalı. Ayrıntı Kurulum bölümünde."
-                                : "Kurulumdan eşleştirme kaydını seç veya Mock moduyla paneli incele.")
+                        Text(model.paired ? "Clash Mi bağlı olmalı. Ayrıntı ayar simgesinde."
+                                : "Ayar simgesinden eşleştirme kaydını seç veya Mock moduyla paneli incele.")
                             .foregroundStyle(.secondary)
                         HStack {
                             if model.paired {
                                 Button("Bağlan") { model.startByUser() }.buttonStyle(.borderedProminent)
-                                Button("Kurulum") { model.tab = 1 }.buttonStyle(.bordered)
+                                Button("Kurulum") { model.setup = true }.buttonStyle(.bordered)
                             } else {
-                                Button("Kurulum") { model.tab = 1 }.buttonStyle(.borderedProminent)
+                                Button("Kurulum") { model.setup = true }.buttonStyle(.borderedProminent)
                                 Button("Mock başlat") { model.setMock(true) }.buttonStyle(.bordered)
                             }
                         }
@@ -117,7 +119,8 @@ struct Dashboard: View {
                         metric("≈ GPU", s.gpu_w.reading(1) + " W")
                         metric("≈ GPU ISI", s.gpu_c.reading() + " °C")
                     }
-                    Text("≈ işaretliler model tahminidir. Isılar kalibre edilmemiştir.")
+                    Text("≈ işaretliler model tahminidir. Isılar kalibre edilmemiştir."
+                         + (s.own_cpu.isFinite ? " Pulse’un kendi CPU yükü %\(s.own_cpu.reading(1))." : ""))
                         .font(.caption).foregroundStyle(.secondary)
                     if s.load == -1 {
                         Text("CPU ve GPU yükü alınamadı.").font(.caption).foregroundStyle(.orange)

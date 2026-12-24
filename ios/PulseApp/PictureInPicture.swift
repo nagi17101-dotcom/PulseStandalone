@@ -21,13 +21,14 @@ final class PictureInPicture: NSObject, ObservableObject,
     private var pool: CVPixelBufferPool?
     private var format: CMVideoFormatDescription?
     private var paused = false
-    // The two layouts of the PC version: a strip and six cores. Drawn at double size.
+    // The two layouts of the PC version: a strip and six cores. Drawn at 1.5 times size, about the sharpness a PiP window can show.
     @Published var cores = UserDefaults.standard.bool(forKey: "hudCores") { didSet { layoutChanged("hudCores", cores) } }
     @Published var details = UserDefaults.standard.bool(forKey: "hudDetails") { didSet { layoutChanged("hudDetails", details) } }
-    private let width = 1440
-    private var height: Int { cores ? (details ? 612 : 468) : 360 }
+    private let width = 1080
+    private var height: Int { cores ? (details ? 459 : 351) : 270 }
     var aspect: CGFloat { CGFloat(width) / CGFloat(height) }
     private var last: (PulseSnapshot, Double?)?
+    private var shown = ""
     private let color = CGColorSpaceCreateDeviceRGB()
     private var activeAudio = false
     private var attempt = 0
@@ -64,6 +65,7 @@ final class PictureInPicture: NSObject, ObservableObject,
     private func makePool() {
         pool = nil
         format = nil
+        shown = ""
         let attributes: [String: Any] = [
             kCVPixelBufferWidthKey as String: width,
             kCVPixelBufferHeightKey as String: height,
@@ -112,6 +114,7 @@ final class PictureInPicture: NSObject, ObservableObject,
         if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() }
         finish()
         view.display.sampleBufferRenderer.flush()
+        shown = ""
     }
 
     private func finish() {
@@ -126,6 +129,10 @@ final class PictureInPicture: NSObject, ObservableObject,
     func render(_ sample: PulseSnapshot, recording: Double?) {
         last = (sample, recording)
         guard !paused, let pool else { return }
+        // Everything except FPS changes once a second at most. Do not draw the same picture twice.
+        let key = "\(Int(Date().timeIntervalSince1970)) \(sample.source) \(recording != nil) "
+            + (cores ? "" : sample.fps.reading())
+        guard key != shown else { return }
         let renderer = view.display.sampleBufferRenderer
         if renderer.status == .failed { renderer.flush() }
         guard renderer.isReadyForMoreMediaData else { return }
@@ -138,7 +145,7 @@ final class PictureInPicture: NSObject, ObservableObject,
                 imageBuffer: buffer, formatDescriptionOut: &format) == noErr else { return }
         }
         guard let format else { return }
-        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 3),
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 1),
             presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
         var frame: CMSampleBuffer?
         guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer,
@@ -150,6 +157,7 @@ final class PictureInPicture: NSObject, ObservableObject,
         CFDictionarySetValue(entry, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                              Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         renderer.enqueue(frame)
+        shown = key
     }
 
     private static let time: DateFormatter = {
@@ -186,14 +194,14 @@ final class PictureInPicture: NSObject, ObservableObject,
             space: color, bitmapInfo: flags) else { return false }
         // Work in the PC version's units, 720 wide with y pointing down.
         ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: 2, y: -2)
+        ctx.scaleBy(x: 1.5, y: -1.5)
         UIGraphicsPushContext(ctx)
         defer { UIGraphicsPopContext() }
         func fill(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: Int) {
             ctx.setFillColor(Self.tone(color).cgColor)
             ctx.fill(CGRect(x: x, y: y, width: w, height: h))
         }
-        fill(0, 0, 720, CGFloat(height) / 2, 0x0D0F14)
+        fill(0, 0, 720, CGFloat(height) / 1.5, 0x0D0F14)
         if cores { drawCores(ctx, s, recording != nil, fill) } else { drawStrip(ctx, s, recording, fill) }
         return true
     }
@@ -240,7 +248,7 @@ final class PictureInPicture: NSObject, ObservableObject,
             let fast = index >= 4
             let color = fast ? 0xC6A1FF : 0x81C4FF
             let x = 120 + CGFloat(index % 3) * 240
-            let y = CGFloat(index / 3) * CGFloat(height) / 4
+            let y = CGFloat(index / 3) * CGFloat(height) / 3
             write(coreName(index, of: 6), x - 62, y + 44, 34, color, room: 60)
             write(load.isFinite ? load.reading() + "%" : "—", x + 38, y + 44, 40, 0xF4F7FC, room: 120)
             fill(x - 98, y + 79, 196, 11, 0x2A3242)

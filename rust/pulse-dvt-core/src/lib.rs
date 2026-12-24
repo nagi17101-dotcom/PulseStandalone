@@ -44,6 +44,7 @@ pub struct PulseSnapshot {
     gpu_w: f64,
     cpu_c: f64,
     gpu_c: f64,
+    own_cpu: f64,
     core0: f64,
     core1: f64,
     core2: f64,
@@ -75,6 +76,7 @@ impl Default for PulseSnapshot {
             live_w: f64::NAN, live_error: f64::NAN, system_w: f64::NAN,
             e_mhz: f64::NAN, p_mhz: f64::NAN, gpu_mhz: f64::NAN, e_w: f64::NAN,
             p_w: f64::NAN, gpu_w: f64::NAN, cpu_c: f64::NAN, gpu_c: f64::NAN,
+            own_cpu: f64::NAN,
             core0: f64::NAN, core1: f64::NAN, core2: f64::NAN, core3: f64::NAN,
             core4: f64::NAN, core5: f64::NAN, core6: f64::NAN, core7: f64::NAN,
             ticks: 0, readings: 0, load: 0, cores: 0,
@@ -109,7 +111,7 @@ impl PulseSnapshot {
         self.set_cores(&[]);
         self.cores = 0;
         for slot in [&mut self.cpu, &mut self.app_cpu, &mut self.app_ram, &mut self.gpu,
-                     &mut self.renderer, &mut self.tiler] { *slot = f64::NAN; }
+                     &mut self.renderer, &mut self.tiler, &mut self.own_cpu] { *slot = f64::NAN; }
     }
 }
 
@@ -316,7 +318,7 @@ mod tests {
 
     #[test]
     fn abi() {
-        assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 328);
+        assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 336);
         assert!(super::pulse_snapshot().fps.is_nan());
     }
 }

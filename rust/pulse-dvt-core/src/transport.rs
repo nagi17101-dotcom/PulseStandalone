@@ -120,6 +120,10 @@ async fn registry(relay: &mut DiagnosticsRelayClient, class: &str) -> Option<Dic
         .ok().and_then(|r| r.ok()).flatten()
 }
 
+// The gauge changes about every 20 s. Right after a change, look only now and then,
+// which still notices a charger. Near the next change, look every second.
+fn due(since_change: u64, since_query: u64) -> bool { since_change >= 15 || since_query >= 5 }
+
 async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
     let Some(mut relay) = relay else {
         update(state, |s| s.power = -1);
@@ -132,7 +136,22 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
     let mut chip = Heat::default();
     let mut last = Instant::now();
     let mut turn = 0u32;
+    let mut watts = f64::NAN;
+    let mut external = false;
+    let mut changed = Instant::now() - Duration::from_secs(15);
+    let mut asked = changed;
     loop {
+        if !due(changed.elapsed().as_secs(), asked.elapsed().as_secs()) {
+            update(state, |s| {
+                let load = features(s);
+                s.live_w = if external { f64::NAN } else { live.step(load, watts).unwrap_or(f64::NAN) };
+                details(s, load, &mut chip, last.elapsed().as_secs_f64());
+                last = Instant::now();
+            });
+            sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        asked = Instant::now();
         let info = registry(&mut relay, classes[class]).await;
         let Some((d, (v, i))) = info.and_then(|d| power_reading(&d).map(|r| (d, r))) else {
             if class == 0 {
@@ -148,17 +167,20 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
         // Some models keep the temperature in the pack entry. It changes slowly.
         if let Some(c) = battery_celsius(&d) {
             heat = Some(c);
-        } else if turn % 20 == 0 {
+        } else if turn % 10 == 0 {
             heat = registry(&mut relay, "AppleSmartBatteryPack").await
                 .and_then(|d| battery_celsius(&d));
         }
         turn = turn.wrapping_add(1);
-        let external = flag(&d, "ExternalConnected") || flag(&d, "IsCharging");
+        external = flag(&d, "ExternalConnected") || flag(&d, "IsCharging");
         let system = system_load(&d);
         if external { live = Live::new(); }
         update(state, |s| {
             // The gauge refreshes about every 20 s. Count real changes only.
-            if (v, i) != (s.volts, s.amps) { s.readings += 1; }
+            if (v, i) != (s.volts, s.amps) {
+                s.readings += 1;
+                changed = Instant::now();
+            }
             s.battery_c = heat.unwrap_or(f64::NAN);
             s.volts = v;
             s.amps = i;
@@ -167,8 +189,9 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
             s.power = if external { 3 } else { 1 };
             // On a charger the battery current says nothing about the phone's use.
             let load = features(s);
+            watts = system.unwrap_or(s.watts);
             s.live_w = if external { f64::NAN } else {
-                live.step(load, system.unwrap_or(s.watts)).unwrap_or(f64::NAN)
+                live.step(load, watts).unwrap_or(f64::NAN)
             };
             s.live_error = live.error();
             details(s, load, &mut chip, last.elapsed().as_secs_f64());
@@ -298,6 +321,17 @@ mod tests {
         assert_eq!(battery_celsius(&d), Some(31.25));
         d.insert("Temperature".into(), Value::from(4450i64));
         assert_eq!(battery_celsius(&d), Some(44.5));
+    }
+
+    #[test]
+    fn registry_queries_are_spread() {
+        let mut last = 0;
+        let asked: Vec<u64> = (1..=20).filter(|&t| {
+            let ask = due(t, t - last);
+            if ask { last = t; }
+            ask
+        }).collect();
+        assert_eq!(asked, [5, 10, 15, 16, 17, 18, 19, 20]);
     }
 
     #[test]

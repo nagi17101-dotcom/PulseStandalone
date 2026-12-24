@@ -6,8 +6,8 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 
 1. Depo kökünü, gizli `.github` diziniyle birlikte GitHub'a gönderin. Actions sekmesindeki **Pulse unsigned IPA** her push'ta çalışır. Elle de başlatılabilir. Apple hesabı, sertifika ve pairing kaydı CI'a girmez.
 2. Başarılı çalışmanın **Pulse-unsigned** artifact'ını indirin, ZIP'i açın ve içindeki `Pulse-unsigned.ipa` dosyasını Sideloadly'ye verin. İmzalama Sideloadly'de kendi ücretsiz Apple ID'nizle yapılır. IPA imzasız hâliyle doğrudan kurulamaz. Yenilemelerde aynı Apple ID ve paket kimliğini kullanın. [Apple'ın ücretsiz hesap sınırlarına](https://developer.apple.com/support/compare-memberships/) göre cihaz başına 3 uygulama ve 10 App ID sınırı vardır. [Sideloadly](https://sideloadly.io/) ücretsiz imzanın 7 gün sonra yenilenmesini gerektirir.
-3. iOS'ta Geliştirici Modu'nu etkinleştirin ve sistemin istediği güven adımlarını tamamlayın. İlk deneme için **Kurulum → Mock modu** seçin. **Canlı → PiP aç** ile önizlemeyi yüzer pencereye taşıyın ve başka bir uygulamaya geçin. Mock etiketi PiP içinde de görünür.
-4. Gerçek bağlantı için Mock'u kapatın. StikDebug'da **Settings → Pair a Device** ile bu iPhone'u eşleştirin, **Export Pairing File** ile dosyayı kaydedin. Pulse'ta **Kurulum → Pairing dosyası seç** ile içe aktarın. Clash Mi'de `loopback.yaml` profilini bağlayın. Portu boş bırakıp **Bağlantıyı test et ve izle** düğmesine dokunun, ardından **Canlı paneli aç** ile izleyin.
+3. iOS'ta Geliştirici Modu'nu etkinleştirin ve sistemin istediği güven adımlarını tamamlayın. İlk deneme için **Ayar simgesi → Mock modu** seçin. **Canlı → PiP aç** ile önizlemeyi yüzer pencereye taşıyın ve başka bir uygulamaya geçin. Mock etiketi PiP içinde de görünür.
+4. Gerçek bağlantı için Mock'u kapatın. StikDebug'da **Settings → Pair a Device** ile bu iPhone'u eşleştirin, **Export Pairing File** ile dosyayı kaydedin. Pulse'ta **Ayar simgesi → Pairing dosyası seç** ile içe aktarın. Clash Mi'de `loopback.yaml` profilini bağlayın. Portu boş bırakıp **Bağlantıyı test et ve izle** düğmesine dokunun, ardından **Canlı paneli aç** ile izleyin.
 
 ## Bağlantının sınırları
 
@@ -34,7 +34,7 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 | Güç | Diagnostics Relay üzerinden IOPMPowerSource, yoksa AppleSmartBattery. `SystemLoad` telefonun toplam gücüdür. Mutlak V × A pil uçlarındaki anlık güçtür. İşleme özgü güç değildir. Eksik veriler çizgiyle gösterilir. |
 | CPU, GPU, RAM | Instruments sysmontap ve Graphics kanalları, saniyede bir. Uygulama satırı o anda işlemciyi en çok kullanan uygulamadır. |
 | Pil ve termal durum | UIDevice ve ProcessInfo. Mock sırasında da gerçektir. |
-| PiP | 1440 × 360 (Genel), 468 veya 612 (Çekirdekler) BGRA havuzu, 3 Hz, en fazla beş tampon. CPU ve GPU maliyeti gerçek cihazda profillenmelidir. |
+| PiP | 1080 × 270 (Genel), 351 veya 459 (Çekirdekler) BGRA havuzu. Yalnızca görüntü değişince, arka planda en fazla 2 Hz çizilir, en fazla beş tampon. CPU ve GPU maliyeti gerçek cihazda profillenmelidir. |
 
 Kronolojik olmayan olaylar ve 1 ms altındaki yinelenen aralıklar yok sayılır. Üç saniyeyi aşan kopuklukta pencere sıfırlanır. Son güncelleme üç saniyeden eskiyse FPS gizlenir. DVT protokolleri iOS sürümlerine göre değişebilir.
 
@@ -50,7 +50,7 @@ Doğrudan bağımlılıklar `idevice =0.1.68`, `plist =1.8.0`, `tokio =1.49.0`. 
 | `project.yml` | Tek iPhone hedefi, statik XCFramework ve C başlığı arama yolu |
 | `rust/pulse-dvt-core/src/lib.rs` | C ABI, iptal edilebilir oturum ve anlık durum |
 | `pairing.rs`, `transport.rs`, `dtx.rs`, `metrics.rs` | Eşleştirme, servisler, DTX çerçeveleri ve ölçümler |
-| `rust/pulse-dvt-core/include/PulseDVT.h` | Sekiz işlev, sabit genişlikli 328 baytlık PulseSnapshot |
+| `rust/pulse-dvt-core/include/PulseDVT.h` | Sekiz işlev, sabit genişlikli 336 baytlık PulseSnapshot |
 | `ios/PulseApp/` | SwiftUI, içe aktarma, tanılama, PiP, bridging header ve plist dosyaları |
 | `scripts/build-core.sh` | Cargo testleri, iOS ARM64, sembol ve başlık doğrulama |
 | `scripts/verify.py sources` | Plist ve FFI sözleşmesi ile uygulama simgesi üretimi |

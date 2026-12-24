@@ -107,6 +107,7 @@ pub async fn simulate(state: &Shared) -> Result<()> {
             s.set_cores(&loads);
             s.app_cpu = s.cpu * 0.7;
             s.app_ram = 1450.0;
+            s.own_cpu = 1.0;
             s.gpu = wave(1.0);
             s.renderer = s.gpu * 0.95;
             s.tiler = s.gpu * 0.4;

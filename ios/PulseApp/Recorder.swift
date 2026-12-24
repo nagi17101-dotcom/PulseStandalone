@@ -7,6 +7,9 @@ final class Recorder: ObservableObject {
     @Published private(set) var sessions = [Session]()
     @Published private(set) var elapsed: Double?
     @Published var issue = ""
+    /// Exact time for PiP. `elapsed` changes once a second, and only while Pulse is on screen.
+    private(set) var seconds: Double?
+    var visible = true
 
     private var current: Session?
     private var file: FileHandle?
@@ -95,12 +98,14 @@ final class Recorder: ObservableObject {
         names = [:]
         written = []
         elapsed = 0
+        seconds = 0
     }
 
     func add(_ s: PulseSnapshot, app: String, frames: [Double]) {
         guard current != nil else { return }
         let now = CACurrentMediaTime() - began
-        elapsed = now
+        seconds = now
+        if visible && Int(now) != Int(elapsed ?? -1) { elapsed = now }
         pending += frames
         guard now >= next else { return }
         next = now.rounded(.down) + 1
@@ -132,6 +137,7 @@ final class Recorder: ObservableObject {
             if cores.count == 6 { row.coreTypes = ["E", "E", "E", "E", "P", "P"] }
         }
         row.gpu = value(s.gpu)
+        row.pulseCpu = value(s.own_cpu)
         row.renderer = value(s.renderer)
         row.tiler = value(s.tiler)
         row.est_e_mhz = value(s.e_mhz, 1)
@@ -161,6 +167,7 @@ final class Recorder: ObservableObject {
         file = nil
         current = nil
         elapsed = nil
+        seconds = nil
         guard !written.isEmpty else {
             removeFiles(s.id)
             return

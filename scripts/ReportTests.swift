@@ -50,7 +50,8 @@ enum ReportTests {
         let copy = try decoder.decode(Session.self, from: encoder.encode(session(mixed: false)))
         precondition(copy.rows.count == 120 && Report(copy).low == Report(session(mixed: false)).low)
         let small = #"{"id":"a","name":"b","date":"2026-12-14T00:54:14+03:00"}"#
-        precondition(try decoder.decode(Session.self, from: Data(small.utf8)).rows.isEmpty)
+        let bare = try decoder.decode(Session.self, from: Data(small.utf8))
+        precondition(bare.rows.isEmpty)
         print("Report tests passed")
     }
 }

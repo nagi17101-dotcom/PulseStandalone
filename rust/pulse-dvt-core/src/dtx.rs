@@ -103,7 +103,7 @@ pub async fn trace(mut io: impl ReadWrite, state: &Shared, archive: Vec<u8>, sca
     }).await.map_err(|_| 514)??;
     let mut last = Instant::now() - Duration::from_secs(1);
     loop {
-        if last.elapsed() >= Duration::from_millis(220) {
+        if last.elapsed() >= Duration::from_millis(320) {
             update(state, |s| {
                 s.stage = 7;
                 s.source = 1;

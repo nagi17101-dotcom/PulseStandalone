@@ -1,2 +1,2 @@
 #include "PulseDVT.h"
-_Static_assert(sizeof(PulseSnapshot) == 328, "PulseSnapshot ABI mismatch");
+_Static_assert(sizeof(PulseSnapshot) == 336, "PulseSnapshot ABI mismatch");

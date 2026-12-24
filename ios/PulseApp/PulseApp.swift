@@ -12,9 +12,8 @@ struct PulseApp: App {
                     .tabItem { Label("Canlı", systemImage: "waveform.path.ecg") }.tag(0)
                 Reports(recorder: model.recorder)
                     .tabItem { Label("Raporlar", systemImage: "chart.xyaxis.line") }.tag(2)
-                Setup(model: model)
-                    .tabItem { Label("Kurulum", systemImage: "slider.horizontal.3") }.tag(1)
             }
+            .sheet(isPresented: $model.setup) { Setup(model: model).preferredColorScheme(.dark).tint(.pulse) }
             .preferredColorScheme(.dark)
             .tint(.pulse)
             .onChange(of: phase) { _, next in

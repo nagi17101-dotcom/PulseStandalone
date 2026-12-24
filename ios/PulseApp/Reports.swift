@@ -417,6 +417,7 @@ private struct ReportBody: View {
         return VStack(spacing: 14) {
             group("CPU", Tone.cpu, [
                 pair("Oyun yükü", " %") { $0.cpu }, pair("Sistem yükü", " %") { $0.systemCpu },
+                pair("Pulse’un yükü", " %", 2) { $0.pulseCpu },
                 pair("CPU gücü", " W", 2, estimate: true) { $0.cpuW },
                 pair("Sıcaklık", " °C", 0, estimate: true) { $0.est_cpu_temp_c },
                 pair("E frekansı", " MHz", 0, estimate: true) { $0.est_e_mhz },
