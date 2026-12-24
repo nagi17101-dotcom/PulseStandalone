@@ -20,6 +20,8 @@ int32_t pulse_start(const char *path, const char *address, uint16_t port,
                     const uint8_t *archive, size_t length, double ns_per_tick);
 int32_t pulse_mock(void);
 PulseSnapshot pulse_snapshot(void);
+// Read before pulse_stop. Writes a NUL-terminated ASCII description when capacity > 0.
+void pulse_tcp_error(char *buffer, size_t capacity);
 void pulse_stop(void);
 #ifdef __cplusplus
 }
