@@ -52,12 +52,12 @@ struct Setup: View {
                             .focused($editing, equals: .port)
                     }
                 } header: { Text("Uç nokta") } footer: {
-                    Text("Önce Clash Mi’de loopback.yaml profilini bağlayın. Portu boş bırakın, Pulse kendisi bulur.")
+                    Text("Önce Clash Mi’de loopback.yaml profilini bağlayın. Portu boş bırakın, Pulse kendisi bulur. Açılışta kendiliğinden bağlanır.")
                 }
                 .disabled(model.running)
                 Section {
                     if model.running {
-                        Button("Durdur", role: .destructive) { model.stop() }
+                        Button("Durdur", role: .destructive) { model.stopByUser() }
                     } else {
                         Button {
                             editing = nil
@@ -65,7 +65,7 @@ struct Setup: View {
                             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
                                                             to: nil, from: nil, for: nil)
                             DispatchQueue.main.async {
-                                model.connect(address: model.address, port: model.port)
+                                model.startByUser()
                             }
                         } label: {
                             Label("Bağlantıyı test et ve izle", systemImage: "play.fill").bold()

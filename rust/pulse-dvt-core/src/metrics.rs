@@ -95,6 +95,23 @@ pub async fn simulate(state: &Shared) -> Result<()> {
             s.volts = 3.88 + 0.03 * t.cos();
             s.amps = -1.25 - 0.25 * t.sin();
             s.watts = (s.volts * s.amps).abs();
+            s.battery_c = 35.0 + (t * 0.05).sin();
+            let wave = |phase: f64| 45.0 + 30.0 * (t * 0.5 + phase).sin();
+            let loads: Vec<f64> = (0..6).map(|i| wave(i as f64)).collect();
+            s.load = 1;
+            s.cores = 6;
+            s.cpu = loads.iter().sum::<f64>() / 6.0;
+            s.set_cores(&loads);
+            s.app_cpu = s.cpu * 0.7;
+            s.app_ram = 1450.0;
+            s.gpu = wave(1.0);
+            s.renderer = s.gpu * 0.95;
+            s.tiler = s.gpu * 0.4;
+            s.ticks += 1;
+            s.live_w = s.watts;
+            s.live_error = 0.4;
+            s.system_w = 4.9;
+            s.readings = (t / 20.0) as u64 + 1;
             frames.apply(s);
         });
     }

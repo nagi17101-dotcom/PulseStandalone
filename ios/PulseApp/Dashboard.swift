@@ -19,11 +19,17 @@ struct Dashboard: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(model.error == 0 ? "Ölçüme başla" : "Bağlantı durdu · E\(model.error)")
                             .font(.title2.bold())
-                        Text("Kurulumdan eşleştirme kaydını seç veya Mock moduyla paneli incele.")
+                        Text(model.paired ? "Clash Mi bağlı olmalı. Ayrıntı Kurulum bölümünde."
+                                : "Kurulumdan eşleştirme kaydını seç veya Mock moduyla paneli incele.")
                             .foregroundStyle(.secondary)
                         HStack {
-                            Button("Kurulum") { model.tab = 1 }.buttonStyle(.borderedProminent)
-                            Button("Mock başlat") { model.setMock(true) }.buttonStyle(.bordered)
+                            if model.paired {
+                                Button("Bağlan") { model.startByUser() }.buttonStyle(.borderedProminent)
+                                Button("Kurulum") { model.tab = 1 }.buttonStyle(.bordered)
+                            } else {
+                                Button("Kurulum") { model.tab = 1 }.buttonStyle(.borderedProminent)
+                                Button("Mock başlat") { model.setMock(true) }.buttonStyle(.bordered)
+                            }
                         }
                     }.card()
                 }
@@ -61,27 +67,60 @@ struct Dashboard: View {
                             .buttonStyle(.borderedProminent)
                             .disabled(!hud.supported || (!hud.presenting && !s.fps.isFinite))
                     }
-                    Preview(hud: hud).aspectRatio(2.5, contentMode: .fit)
+                    Preview(hud: hud).aspectRatio(2, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     if !hud.issue.isEmpty {
                         Text(hud.issue).font(.footnote).foregroundStyle(.orange)
                     }
                 }.card()
                 VStack(alignment: .leading, spacing: 14) {
+                    Label("İşlemci", systemImage: "cpu").font(.headline)
                     HStack {
-                        metric("GÜÇ", s.watts.reading(2) + " W")
+                        metric("CPU", percent(s.cpu))
+                        metric("GPU", percent(s.gpu))
+                        metric("RENDER", percent(s.renderer))
+                        metric("TILER", percent(s.tiler))
+                    }
+                    if !s.coreLoads.isEmpty { CoreBars(loads: s.coreLoads, tint: accent) }
+                    if s.load == -1 {
+                        Text("CPU ve GPU yükü alınamadı.").font(.caption).foregroundStyle(.orange)
+                    }
+                }.card()
+                VStack(alignment: .leading, spacing: 14) {
+                    Label(model.appName.isEmpty ? "En yoğun uygulama" : model.appName,
+                          systemImage: "gamecontroller").font(.headline).lineLimit(1)
+                    HStack {
+                        metric("CPU", percent(s.app_cpu))
+                        metric("RAM", s.app_ram.reading() + " MB")
+                    }
+                    Text("O anda işlemciyi en çok kullanan uygulama")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.card()
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        metric("CANLI GÜÇ", s.powerText)
+                        metric("ÖLÇÜLEN", s.system_w.reading(2) + " W")
+                        metric("PİL ISISI", s.battery_c.reading(1) + " °C")
+                    }
+                    HStack {
+                        metric("PİL GÜCÜ", s.watts.reading(2) + " W")
                         metric("AKIM", s.amps.reading(2) + " A")
                         metric("VOLTAJ", s.volts.reading(2) + " V")
+                    }
+                    if s.live_w.isFinite {
+                        Text("≈ yükten tahmin edilir, her sensör ölçümünde düzelir (yaklaşık 20 sn)."
+                             + (s.live_error.isFinite ? " Son ölçümlerde ortalama sapma \(s.live_error.reading(2)) W." : ""))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Divider()
                     Label(model.battery, systemImage: "battery.75percent")
                     Label("Termal durum · \(model.thermal)", systemImage: "thermometer.medium")
                     Text(s.power == 2 ? "Sentetik güç · Gerçek pil ve sıcaklık durumu" :
-                            s.power == 1 ? "Pil uçlarındaki güç · |V × A|" : "Güç verisi yok")
+                            s.power == 3 ? "Şarjda · Tahmin durduruldu" : s.power == 1 ? "Pil uçlarındaki güç · |V × A|" : "Güç verisi yok")
                         .font(.caption).foregroundStyle(.secondary)
                 }.card()
                 if model.running {
-                    Button("Oturumu durdur", role: .destructive) { model.stop() }
+                    Button("Oturumu durdur", role: .destructive) { model.stopByUser() }
                         .buttonStyle(.bordered).frame(maxWidth: .infinity)
                 }
             }
@@ -89,6 +128,8 @@ struct Dashboard: View {
         }
         .background(Color.canvas.ignoresSafeArea())
     }
+
+    private func percent(_ value: Double) -> String { value.isFinite ? "%" + value.reading() : "—" }
 
     private func metric(_ name: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -102,6 +143,32 @@ private extension View {
     func card() -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(16).background(Color.panel, in: RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+private struct CoreBars: View {
+    let loads: [Double]
+    let tint: Color
+
+    // A19 Pro lists its four efficiency cores first.
+    private func name(_ index: Int) -> String {
+        loads.count == 6 ? (index < 4 ? "E\(index + 1)" : "P\(index - 3)") : "\(index + 1)"
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            ForEach(loads.indices, id: \.self) { index in
+                let load = loads[index].isFinite ? loads[index] : 0
+                VStack(spacing: 4) {
+                    ZStack(alignment: .bottom) {
+                        RoundedRectangle(cornerRadius: 5).fill(.white.opacity(0.08))
+                        RoundedRectangle(cornerRadius: 5).fill(tint).frame(height: 54 * load / 100)
+                    }.frame(height: 54)
+                    Text(name(index)).font(.caption2.bold()).foregroundStyle(.secondary)
+                    Text(loads[index].reading()).font(.caption2)
+                }.frame(maxWidth: .infinity)
+            }
+        }
     }
 }
 

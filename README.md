@@ -31,7 +31,8 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 | Jitter | Aynı 10 saniyelik penceredeki kare sürelerinin popülasyon standart sapması (ms). |
 | Grafik | En fazla 90 güncelleme. FPS ve güncelleme anındaki son kare süresi arasında geçiş yapılır. Her ham olay grafiğe ayrı ayrı çizilmez. |
 | Toplu FPS | Ham akış açılamaz veya kesilirse ayrı DVT Graphics bağlantısından Core Animation FPS. Low, jitter ve kare süresi gösterilmez. |
-| Güç | Diagnostics Relay üzerinden AppleSmartBattery voltajı ve anlık akım veya Amperage. Mutlak V × A pil uçlarındaki güçtür. İşleme özgü güç değildir. Şarj sırasında yorum değişir. Eksik veriler çizgiyle gösterilir. |
+| Güç | Diagnostics Relay üzerinden IOPMPowerSource, yoksa AppleSmartBattery. `SystemLoad` telefonun toplam gücüdür. Mutlak V × A pil uçlarındaki anlık güçtür. İşleme özgü güç değildir. Eksik veriler çizgiyle gösterilir. |
+| CPU, GPU, RAM | Instruments sysmontap ve Graphics kanalları, saniyede bir. Uygulama satırı o anda işlemciyi en çok kullanan uygulamadır. |
 | Pil ve termal durum | UIDevice ve ProcessInfo. Mock sırasında da gerçektir. |
 | PiP | 640 × 256 BGRA havuzu, 3 Hz, en fazla beş tampon. CPU ve GPU maliyeti gerçek cihazda profillenmelidir. |
 
@@ -49,7 +50,7 @@ Doğrudan bağımlılıklar `idevice =0.1.68`, `plist =1.8.0`, `tokio =1.49.0`. 
 | `project.yml` | Tek iPhone hedefi, statik XCFramework ve C başlığı arama yolu |
 | `rust/pulse-dvt-core/src/lib.rs` | C ABI, iptal edilebilir oturum ve anlık durum |
 | `pairing.rs`, `transport.rs`, `dtx.rs`, `metrics.rs` | Eşleştirme, servisler, DTX çerçeveleri ve ölçümler |
-| `rust/pulse-dvt-core/include/PulseDVT.h` | Altı işlev, sabit genişlikli 96 baytlık PulseSnapshot |
+| `rust/pulse-dvt-core/include/PulseDVT.h` | Yedi işlev, sabit genişlikli 264 baytlık PulseSnapshot |
 | `ios/PulseApp/` | SwiftUI, içe aktarma, tanılama, PiP, bridging header ve plist dosyaları |
 | `scripts/build-core.sh` | Cargo testleri, iOS ARM64, sembol ve başlık doğrulama |
 | `scripts/verify.py sources` | Plist ve FFI sözleşmesi ile uygulama simgesi üretimi |
@@ -70,7 +71,11 @@ Xcode projesi, simge kataloğu ve XCFramework CI sırasında üretilir. Paket ç
 | E511–514 | CoreProfile bağlantısı, DTX zarfı, istek reddi, ekran olayı zaman aşımı |
 | E900–901 | Rust iş parçacığı veya yakalanan çalışma zamanı hatası |
 
-`source` değerleri sırasıyla 0 kapalı, 1 ham DVT, 2 toplu Graphics, 3 Mock. `power` değerleri −1 erişilemiyor, 0 bekleniyor, 1 gerçek, 2 Mock. Ölçülmemiş sayılar NaN'dır. `warning` ham kanalın kapanma nedenini, `detail` varsa Rust TCP hatasının errno değerini taşır.
+`source` değerleri sırasıyla 0 kapalı, 1 ham DVT, 2 toplu Graphics, 3 Mock. `power` değerleri −1 erişilemiyor, 0 bekleniyor, 1 pilde, 2 Mock, 3 şarjda. `load` değerleri −1 erişilemiyor, 0 bekleniyor, 1 gerçek.
+
+`live_w` bir ölçüm değildir. Sensör yaklaşık 20 saniyede bir yenilenir. Aradaki saniyeler çekirdek, GPU ve tiler yükünden, A19 Pro frekans ve voltaj tablosuyla tahmin edilir ve her yeni `SystemLoad` ölçümünde düzeltilir. Arayüzde `≈` ile gösterilir. `live_error` son sekiz ölçümdeki ortalama sapmadır. Tahmin yalnızca altı çekirdekli yongada ve pildeyken çalışır.
+
+ Ölçülmemiş sayılar NaN'dır. `warning` ham kanalın kapanma nedenini, `detail` varsa Rust TCP hatasının errno değerini taşır.
 
 TCP hatalarında hedef, Rust hata türü ve mevcutsa işletim sisteminin sayısal ve simgesel errno değeri Tanılama bölümünde gösterilir. Uygulamanın 9 saniyelik süresi dolarsa işletim sistemi errno üretmemiş olabilir. Bu durum sistemden gelen ETIMEDOUT hatasından ayrı gösterilir.
 

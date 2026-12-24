@@ -31,7 +31,7 @@ test -x "$nm"
 lib="$CARGO_TARGET_DIR/$target/release/libpulse_dvt.a"
 xcrun lipo "$lib" -verify_arch arm64
 "$nm" --extern-only --defined-only "$lib" > build/symbols.txt
-for name in pulse_validate pulse_start pulse_mock pulse_snapshot pulse_tcp_error pulse_stop; do
+for name in pulse_validate pulse_start pulse_mock pulse_snapshot pulse_tcp_error pulse_app_name pulse_stop; do
   grep -E "[[:space:]]_?${name}$" build/symbols.txt
 done
 xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -x objective-c -fsyntax-only \

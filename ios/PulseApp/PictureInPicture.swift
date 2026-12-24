@@ -22,7 +22,7 @@ final class PictureInPicture: NSObject, ObservableObject,
     private var format: CMVideoFormatDescription?
     private var paused = false
     private let width = 640
-    private let height = 256
+    private let height = 320
     private let color = CGColorSpaceCreateDeviceRGB()
     private var activeAudio = false
     private var attempt = 0
@@ -105,7 +105,7 @@ final class PictureInPicture: NSObject, ObservableObject,
         }
     }
 
-    func render(_ sample: PulseSnapshot, thermal: String) {
+    func render(_ sample: PulseSnapshot, thermal: String, app: String) {
         guard !paused, let pool else { return }
         let renderer = view.display.sampleBufferRenderer
         if renderer.status == .failed { renderer.flush() }
@@ -113,7 +113,7 @@ final class PictureInPicture: NSObject, ObservableObject,
         var buffer: CVPixelBuffer?
         let cap = [kCVPixelBufferPoolAllocationThresholdKey as String: 5] as CFDictionary
         guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, cap, &buffer) == kCVReturnSuccess,
-              let buffer, draw(buffer, sample, thermal) else { return }
+              let buffer, draw(buffer, sample, thermal, app) else { return }
         if format == nil {
             guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
                 imageBuffer: buffer, formatDescriptionOut: &format) == noErr else { return }
@@ -133,7 +133,7 @@ final class PictureInPicture: NSObject, ObservableObject,
         renderer.enqueue(frame)
     }
 
-    private func draw(_ buffer: CVPixelBuffer, _ s: PulseSnapshot, _ thermal: String) -> Bool {
+    private func draw(_ buffer: CVPixelBuffer, _ s: PulseSnapshot, _ thermal: String, _ app: String) -> Bool {
         guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return false }
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let flags = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
@@ -157,8 +157,17 @@ final class PictureInPicture: NSObject, ObservableObject,
         label(s.fps.reading(), 30, 55, 112, accent)
         label("%1 LOW", 340, 29, 28, .lightGray)
         label(s.low1.reading(), 340, 63, 80, .white)
-        label(s.watts.reading(1) + " W", 36, 183, 44, .white)
-        label(thermal, 340, 183, 44, .white)
+        func gauge(_ name: String, _ value: String, _ x: CGFloat, _ tint: UIColor = .white) {
+            label(name, x, 184, 22, .lightGray)
+            label(value, x, 208, 42, tint)
+        }
+        gauge("GÜÇ", s.powerText, 36, accent)
+        gauge("CPU", s.cpu.isFinite ? "%" + s.cpu.reading() : "—", 232)
+        gauge("GPU", s.gpu.isFinite ? "%" + s.gpu.reading() : "—", 366)
+        gauge("PİL", s.battery_c.isFinite ? s.battery_c.reading(1) + "°" : "—", 500)
+        let memory = s.app_ram.isFinite ? "  ·  " + s.app_ram.reading() + " MB" : ""
+        let name = app.count > 18 ? String(app.prefix(17)) + "…" : app
+        label(thermal + (name.isEmpty ? "" : "  ·  " + name) + memory, 36, 272, 24, .lightGray)
         return true
     }
 

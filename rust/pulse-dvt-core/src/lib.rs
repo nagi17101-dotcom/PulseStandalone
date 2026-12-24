@@ -1,6 +1,8 @@
 mod dtx;
+mod load;
 mod metrics;
 mod pairing;
+mod power;
 mod transport;
 
 use idevice::remote_pairing::RpPairingFile;
@@ -23,13 +25,35 @@ pub struct PulseSnapshot {
     watts: f64,
     amps: f64,
     volts: f64,
+    battery_c: f64,
+    cpu: f64,
+    app_cpu: f64,
+    app_ram: f64,
+    gpu: f64,
+    renderer: f64,
+    tiler: f64,
+    live_w: f64,
+    live_error: f64,
+    system_w: f64,
+    core0: f64,
+    core1: f64,
+    core2: f64,
+    core3: f64,
+    core4: f64,
+    core5: f64,
+    core6: f64,
+    core7: f64,
     sequence: u64,
+    ticks: u64,
+    readings: u64,
     stage: i32,
     error: i32,
     detail: i32,
     source: i32,
     power: i32,
     warning: i32,
+    load: i32,
+    cores: i32,
 }
 
 impl Default for PulseSnapshot {
@@ -37,14 +61,45 @@ impl Default for PulseSnapshot {
         Self {
             fps: f64::NAN, low1: f64::NAN, low5: f64::NAN, jitter: f64::NAN,
             frame_ms: f64::NAN, watts: f64::NAN, amps: f64::NAN, volts: f64::NAN,
+            battery_c: f64::NAN, cpu: f64::NAN, app_cpu: f64::NAN, app_ram: f64::NAN,
+            gpu: f64::NAN, renderer: f64::NAN, tiler: f64::NAN,
+            live_w: f64::NAN, live_error: f64::NAN, system_w: f64::NAN,
+            core0: f64::NAN, core1: f64::NAN, core2: f64::NAN, core3: f64::NAN,
+            core4: f64::NAN, core5: f64::NAN, core6: f64::NAN, core7: f64::NAN,
+            ticks: 0, readings: 0, load: 0, cores: 0,
             sequence: 0, stage: 0, error: 0, detail: 0, source: 0, power: 0, warning: 0,
         }
+    }
+}
+
+pub const CORES: usize = 8;
+
+impl PulseSnapshot {
+    fn set_cores(&mut self, loads: &[f64]) {
+        let slots = [&mut self.core0, &mut self.core1, &mut self.core2, &mut self.core3,
+                     &mut self.core4, &mut self.core5, &mut self.core6, &mut self.core7];
+        for (i, slot) in slots.into_iter().enumerate() {
+            *slot = loads.get(i).copied().unwrap_or(f64::NAN);
+        }
+    }
+
+    fn clear_power(&mut self) {
+        for slot in [&mut self.watts, &mut self.amps, &mut self.volts, &mut self.battery_c,
+                     &mut self.live_w, &mut self.live_error, &mut self.system_w] { *slot = f64::NAN; }
+    }
+
+    fn clear_load(&mut self) {
+        self.set_cores(&[]);
+        self.cores = 0;
+        for slot in [&mut self.cpu, &mut self.app_cpu, &mut self.app_ram, &mut self.gpu,
+                     &mut self.renderer, &mut self.tiler] { *slot = f64::NAN; }
     }
 }
 
 #[derive(Default)]
 struct State {
     sample: PulseSnapshot,
+    app: Option<String>,
     updated: Option<Instant>,
     tcp_error: Option<String>,
 }
@@ -91,9 +146,8 @@ fn launch(job: Option<(RpPairingFile, SocketAddr, Vec<u8>, f64)>) -> i32 {
                 s.error = code;
                 s.source = 0;
                 s.power = 0;
-                s.watts = f64::NAN;
-                s.amps = f64::NAN;
-                s.volts = f64::NAN;
+                s.clear_power();
+                s.clear_load();
             });
         }
     });
@@ -146,20 +200,30 @@ pub extern "C" fn pulse_stop() {
 }
 
 // Copy while the session is alive. No pointer into Rust storage escapes the lock.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pulse_tcp_error(buffer: *mut c_char, capacity: usize) {
+unsafe fn copy_text(buffer: *mut c_char, capacity: usize, pick: impl Fn(&State) -> Option<&str>) {
     if buffer.is_null() || capacity == 0 { return; }
     unsafe { *buffer = 0; }
     let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = guard.as_ref() else { return };
     let state = session.state.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(message) = &state.tcp_error {
-        let n = message.len().min(capacity - 1);
+    if let Some(text) = pick(&state) {
+        let mut n = text.len().min(capacity - 1);
+        while !text.is_char_boundary(n) { n -= 1; }
         unsafe {
-            std::ptr::copy_nonoverlapping(message.as_ptr(), buffer.cast::<u8>(), n);
+            std::ptr::copy_nonoverlapping(text.as_ptr(), buffer.cast::<u8>(), n);
             *buffer.add(n) = 0;
         }
     }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_tcp_error(buffer: *mut c_char, capacity: usize) {
+    unsafe { copy_text(buffer, capacity, |s| s.tcp_error.as_deref()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_app_name(buffer: *mut c_char, capacity: usize) {
+    unsafe { copy_text(buffer, capacity, |s| s.app.as_deref()) }
 }
 
 #[unsafe(no_mangle)]
@@ -203,7 +267,7 @@ mod tests {
 
     #[test]
     fn abi() {
-        assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 96);
+        assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 264);
         assert!(super::pulse_snapshot().fps.is_nan());
     }
 }

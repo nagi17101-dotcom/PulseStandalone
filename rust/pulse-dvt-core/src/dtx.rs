@@ -5,12 +5,12 @@ use tokio::{io::{AsyncReadExt, AsyncWriteExt}, time::{Duration, Instant, timeout
 
 const LIMIT: usize = 8 * 1024 * 1024;
 
-struct Packet {
+pub struct Packet {
     id: u32,
-    conversation: u32,
-    channel: i32,
-    kind: u8,
-    body: Vec<u8>,
+    pub conversation: u32,
+    pub channel: i32,
+    pub kind: u8,
+    pub body: Vec<u8>,
 }
 
 fn word(buf: &[u8], at: usize) -> u32 {
@@ -19,7 +19,7 @@ fn word(buf: &[u8], at: usize) -> u32 {
 
 // CoreProfile emits unarchived type-1 data. Parse the DTX envelope before
 // deciding whether the payload is an archive or a batch of kd_buf64 records.
-async fn packet(io: &mut impl ReadWrite) -> Result<Packet> {
+pub async fn packet(io: &mut impl ReadWrite) -> Result<Packet> {
     let mut bytes = Vec::new();
     let mut h = [0u8; 32];
     let mut expected = 0;
@@ -52,8 +52,8 @@ async fn packet(io: &mut impl ReadWrite) -> Result<Packet> {
     })
 }
 
-async fn method(io: &mut impl ReadWrite, id: u32, channel: i32, selector: &str,
-                args: Vec<AuxValue>, reply: bool) -> Result<()> {
+pub async fn send(io: &mut impl ReadWrite, id: u32, channel: i32, selector: &str,
+                  args: Vec<AuxValue>, reply: bool) -> Result<()> {
     let msg = Message::new(
         MessageHeader::new(0, 1, id, 0, channel, reply),
         PayloadHeader::method_invocation(),
@@ -61,17 +61,27 @@ async fn method(io: &mut impl ReadWrite, id: u32, channel: i32, selector: &str,
         Some(Value::String(selector.into())),
     );
     io.write_all(&msg.serialize()).await.map_err(|_| 511)?;
-    io.flush().await.map_err(|_| 511)?;
-    if reply {
-        loop {
-            let p = packet(io).await?;
-            if p.conversation == 1 && p.id == id {
-                if p.kind == 4 || (channel == 0 && !p.body.is_empty()) { return Err(513); }
-                break;
-            }
+    io.flush().await.map_err(|_| 511)
+}
+
+// Send a request and return the payload of its reply.
+pub async fn ask(io: &mut impl ReadWrite, id: u32, channel: i32, selector: &str,
+                 args: Vec<AuxValue>) -> Result<Vec<u8>> {
+    send(io, id, channel, selector, args, true).await?;
+    loop {
+        let p = packet(io).await?;
+        if p.conversation == 1 && p.id == id {
+            if p.kind == 4 || (channel == 0 && !p.body.is_empty()) { return Err(513); }
+            return Ok(p.body);
         }
     }
-    Ok(())
+}
+
+pub async fn open(io: &mut impl ReadWrite, id: u32, code: u32, service: &str) -> Result<()> {
+    ask(io, id, 0, "_requestChannelWithCode:identifier:", vec![
+        AuxValue::U32(code),
+        AuxValue::archived_value(Value::String(service.into())),
+    ]).await.map(drop)
 }
 
 async fn batch(io: &mut impl ReadWrite, frames: &mut Frames, scale: f64) -> Result<()> {
@@ -86,13 +96,9 @@ async fn batch(io: &mut impl ReadWrite, frames: &mut Frames, scale: f64) -> Resu
 pub async fn trace(mut io: impl ReadWrite, state: &Shared, archive: Vec<u8>, scale: f64) -> Result<()> {
     let mut frames = Frames::default();
     timeout(Duration::from_secs(8), async {
-        method(&mut io, 1, 0, "_requestChannelWithCode:identifier:", vec![
-            AuxValue::U32(1),
-            AuxValue::archived_value(Value::String(
-                "com.apple.instruments.server.services.coreprofilesessiontap".into())),
-        ], true).await?;
-        method(&mut io, 2, 1, "setConfig:", vec![AuxValue::Array(archive)], false).await?;
-        method(&mut io, 3, 1, "start", vec![], false).await?;
+        open(&mut io, 1, 1, "com.apple.instruments.server.services.coreprofilesessiontap").await?;
+        send(&mut io, 2, 1, "setConfig:", vec![AuxValue::Array(archive)], false).await?;
+        send(&mut io, 3, 1, "start", vec![], false).await?;
         batch(&mut io, &mut frames, scale).await
     }).await.map_err(|_| 514)??;
     let mut last = Instant::now() - Duration::from_secs(1);
@@ -149,7 +155,7 @@ mod tests {
     #[tokio::test]
     async fn method_roundtrip() {
         let (mut a, mut b) = tokio::io::duplex(4096);
-        method(&mut a, 4, 1, "start", vec![], false).await.unwrap();
+        send(&mut a, 4, 1, "start", vec![], false).await.unwrap();
         let p = packet(&mut b).await.unwrap();
         assert_eq!((p.channel, p.kind, p.id), (1, 2, 4));
         assert!(p.body.starts_with(b"bplist"));

@@ -12,6 +12,7 @@ struct Point: Identifiable {
 final class Telemetry: ObservableObject {
     let hud = PictureInPicture()
     @Published var tab = 1
+    @Published private(set) var appName = ""
     @Published var address = UserDefaults.standard.string(forKey: "address") ?? "10.7.0.1"
     @Published var port = UserDefaults.standard.string(forKey: "pairingPort") ?? ""
     @Published private(set) var mock = false
@@ -35,11 +36,16 @@ final class Telemetry: ObservableObject {
     private var foundLocally = false
     private var permissionTask: Task<Void, Never>?
     private var foreground = true
+    private var stoppedByUser = false
+    private var retry: Task<Void, Never>?
+    private var retries = 0
+    private var openPanel = false
     private let record = URL.documentsDirectory.appending(path: "Pulse.mobiledevicepairing")
 
     init() {
         UIDevice.current.isBatteryMonitoringEnabled = true
         paired = pulse_validate(record.path) == 0
+        if paired { tab = 0 }
         hud.onStop = { [weak self] in
             guard let self, !self.foreground else { return }
             self.stop()
@@ -60,6 +66,41 @@ final class Telemetry: ObservableObject {
         foreground = value
         if !value && !hud.presenting { stop() }
         if value { localReadings() }
+    }
+
+    // Connect without a tap on launch and on every return, unless the user stopped it.
+    func resume() {
+        retries = 0
+        reconnect()
+    }
+
+    private func reconnect() {
+        guard paired, foreground, !running, !stoppedByUser else { return }
+        connect(address: address, port: port)
+    }
+
+    func stopByUser() {
+        stoppedByUser = true
+        stop()
+    }
+
+    func startByUser() {
+        stoppedByUser = false
+        retries = 0
+        openPanel = true
+        connect(address: address, port: port)
+    }
+
+    // Retry faults that pass by themselves, such as a VPN that is still connecting.
+    private func retryLater(_ code: Int32) {
+        let passing = (203...204).contains(code) || (300...301).contains(code)
+            || (400...412).contains(code) || (501...514).contains(code)
+        guard passing, foreground, paired, !stoppedByUser, retries < 5 else { return }
+        retries += 1
+        retry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
+            self?.reconnect()
+        }
     }
 
     private func localReadings() {
@@ -131,6 +172,9 @@ final class Telemetry: ObservableObject {
 
     func stop() {
         endBrowse()
+        retry?.cancel()
+        retry = nil
+        appName = ""
         timer?.invalidate()
         timer = nil
         hud.stop()
@@ -154,6 +198,7 @@ final class Telemetry: ObservableObject {
         networkDenied = denied
         detail = reason + (denied ? "\nBonjour · Yerel ağ erişimi engellendi." : "")
         stage = max(1, failedAt)
+        retryLater(code)
     }
 
     func setMock(_ enabled: Bool) {
@@ -177,7 +222,8 @@ final class Telemetry: ObservableObject {
         let endpoint: DeviceEndpoint
         let automatic = DeviceEndpoint.isAutomatic(portText)
         do {
-            endpoint = try DeviceEndpoint(address: input,
+            let blank = input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            endpoint = try DeviceEndpoint(address: blank ? "10.7.0.1" : input,
                                           portText: automatic ? String(DeviceEndpoint.usualPort) : portText)
         } catch DeviceEndpoint.Invalid.address {
             fail(200, "Tünel IP alanı geçersiz."); return
@@ -318,6 +364,15 @@ final class Telemetry: ObservableObject {
             return
         }
         localReadings()
+        if value.source > 0 {
+            retries = 0
+            if openPanel && !mock { tab = 0 }
+            openPanel = false
+        }
+        var name = [CChar](repeating: 0, count: 128)
+        pulse_app_name(&name, 128)
+        let current = String(cString: name)
+        if current != appName { appName = current }
         if value.source != sample.source { history.removeAll() }
         if value.fps.isFinite && value.sequence != sample.sequence {
             history.append(Point(id: value.sequence, fps: value.fps, ms: value.frame_ms))
@@ -325,7 +380,20 @@ final class Telemetry: ObservableObject {
         }
         sample = value
         if (tab == 0 && foreground) || hud.presenting {
-            hud.render(value, thermal: thermal)
+            hud.render(value, thermal: thermal, app: appName)
         }
+    }
+}
+
+extension PulseSnapshot {
+    /// ≈ marks an estimate that moves every second. Without it the gauge value is shown.
+    var powerText: String {
+        if live_w.isFinite { return "≈" + live_w.reading(1) + " W" }
+        if power == 3 { return "Şarjda" }
+        return (system_w.isFinite ? system_w : watts).reading(1) + " W"
+    }
+
+    var coreLoads: [Double] {
+        Array([core0, core1, core2, core3, core4, core5, core6, core7].prefix(Int(max(0, min(8, cores)))))
     }
 }

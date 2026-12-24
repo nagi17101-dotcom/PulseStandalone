@@ -1,4 +1,4 @@
-use crate::{Result, Shared, dtx, update};
+use crate::{Result, Shared, dtx, load, power::{Live, features}, update};
 use idevice::{
     IdeviceError, ReadWrite, RsdService,
     diagnostics_relay::DiagnosticsRelayClient,
@@ -87,6 +87,12 @@ async fn heartbeat(client: Option<HeartbeatClient>) {
     }
 }
 
+fn battery_celsius(d: &Dictionary) -> Option<f64> {
+    let nested = || d.get("BatteryData")?.as_dictionary()?.get("Temperature");
+    let raw = d.get("Temperature").or_else(nested)?.as_signed_integer()?;
+    (-2000..=10000).contains(&raw).then(|| raw as f64 / 100.0)
+}
+
 fn power_reading(d: &Dictionary) -> Option<(f64, f64)> {
     let mv = d.get("Voltage")?.as_unsigned_integer()?;
     let raw = d.get("InstantAmperage").or_else(|| d.get("Amperage"))?;
@@ -98,36 +104,71 @@ fn power_reading(d: &Dictionary) -> Option<(f64, f64)> {
     Some((mv as f64 / 1000.0, ma as f64 / 1000.0))
 }
 
+fn flag(d: &Dictionary, name: &str) -> bool {
+    d.get(name).is_some_and(|v| v.as_boolean().unwrap_or(v.as_unsigned_integer() == Some(1)))
+}
+
+// What the whole phone uses, in watts. The battery current is one instant, this is steadier.
+fn system_load(d: &Dictionary) -> Option<f64> {
+    let mw = d.get("PowerTelemetryData")?.as_dictionary()?.get("SystemLoad")?.as_unsigned_integer()?;
+    (1..=50_000).contains(&mw).then(|| mw as f64 / 1000.0)
+}
+
+async fn registry(relay: &mut DiagnosticsRelayClient, class: &str) -> Option<Dictionary> {
+    timeout(Duration::from_secs(4), relay.ioregistry(None, None, Some(class))).await
+        .ok().and_then(|r| r.ok()).flatten()
+}
+
 async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
     let Some(mut relay) = relay else {
         update(state, |s| s.power = -1);
         return;
     };
-    let classes = ["AppleSmartBattery", "IOPMPowerSource"];
+    let classes = ["IOPMPowerSource", "AppleSmartBattery"];
     let mut class = 0;
+    let mut live = Live::new();
+    let mut heat = None;
+    let mut turn = 0u32;
     loop {
-        let sample = timeout(Duration::from_secs(4),
-            relay.ioregistry(None, None, Some(classes[class]))).await
-            .ok().and_then(|r| r.ok()).flatten().and_then(|d| power_reading(&d));
-        if sample.is_none() && class == 0 {
-            class = 1;
-            continue;
-        }
-        update(state, |s| {
-            if let Some((v, i)) = sample {
-                s.volts = v;
-                s.amps = i;
-                s.watts = (v * i).abs();
-                s.power = 1;
-            } else {
-                s.volts = f64::NAN;
-                s.amps = f64::NAN;
-                s.watts = f64::NAN;
-                s.power = -1;
+        let info = registry(&mut relay, classes[class]).await;
+        let Some((d, (v, i))) = info.and_then(|d| power_reading(&d).map(|r| (d, r))) else {
+            if class == 0 {
+                class = 1;
+                continue;
             }
+            update(state, |s| {
+                s.clear_power();
+                s.power = -1;
+            });
+            return;
+        };
+        // Some models keep the temperature in the pack entry. It changes slowly.
+        if let Some(c) = battery_celsius(&d) {
+            heat = Some(c);
+        } else if turn % 20 == 0 {
+            heat = registry(&mut relay, "AppleSmartBatteryPack").await
+                .and_then(|d| battery_celsius(&d));
+        }
+        turn = turn.wrapping_add(1);
+        let external = flag(&d, "ExternalConnected") || flag(&d, "IsCharging");
+        let system = system_load(&d);
+        if external { live = Live::new(); }
+        update(state, |s| {
+            // The gauge refreshes about every 20 s. Count real changes only.
+            if (v, i) != (s.volts, s.amps) { s.readings += 1; }
+            s.battery_c = heat.unwrap_or(f64::NAN);
+            s.volts = v;
+            s.amps = i;
+            s.watts = (v * i).abs();
+            s.system_w = system.unwrap_or(f64::NAN);
+            s.power = if external { 3 } else { 1 };
+            // On a charger the battery current says nothing about the phone's use.
+            s.live_w = if external { f64::NAN } else {
+                live.step(features(s), system.unwrap_or(s.watts)).unwrap_or(f64::NAN)
+            };
+            s.live_error = live.error();
         });
-        if sample.is_none() { return; }
-        sleep(Duration::from_secs(2)).await;
+        sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -148,6 +189,7 @@ pub async fn run(state: &Shared, mut record: RpPairingFile, addr: SocketAddr,
     let dvt_port = rsd.services.get("com.apple.instruments.dtservicehub").ok_or(413)?.port;
     let pulse = optional::<HeartbeatClient>(&mut adapter, &mut rsd).await;
     let relay = optional::<DiagnosticsRelayClient>(&mut adapter, &mut rsd).await;
+    let gauges = timeout(Duration::from_secs(5), adapter.connect(dvt_port)).await.ok().and_then(|r| r.ok());
     update(state, |s| s.stage = 6);
     let monitoring = async {
         let stream = limit(501, async { adapter.connect(dvt_port).await.map_err(|_| 502) }).await?;
@@ -182,7 +224,7 @@ pub async fn run(state: &Shared, mut record: RpPairingFile, addr: SocketAddr,
             }
         }
     };
-    let side = async { tokio::join!(battery(state, relay), heartbeat(pulse)) };
+    let side = async { tokio::join!(battery(state, relay), heartbeat(pulse), load::follow(gauges, state)) };
     tokio::pin!(monitoring);
     tokio::select! {
         result = &mut monitoring => result,
@@ -238,6 +280,31 @@ mod tests {
         let s = state.lock().unwrap();
         assert_eq!(s.sample.detail, 0);
         assert_eq!(s.tcp_error, Some(format!("{addr} | std::io::ErrorKind::TimedOut")));
+    }
+
+    #[test]
+    fn battery_temperature() {
+        let mut d = Dictionary::new();
+        assert_eq!(battery_celsius(&d), None);
+        let mut inner = Dictionary::new();
+        inner.insert("Temperature".into(), Value::from(3125i64));
+        d.insert("BatteryData".into(), Value::Dictionary(inner));
+        assert_eq!(battery_celsius(&d), Some(31.25));
+        d.insert("Temperature".into(), Value::from(4450i64));
+        assert_eq!(battery_celsius(&d), Some(44.5));
+    }
+
+    #[test]
+    fn system_load_and_charger() {
+        let mut d = Dictionary::new();
+        assert_eq!(system_load(&d), None);
+        assert!(!flag(&d, "ExternalConnected"));
+        let mut inner = Dictionary::new();
+        inner.insert("SystemLoad".into(), Value::from(5230u64));
+        d.insert("PowerTelemetryData".into(), Value::Dictionary(inner));
+        d.insert("ExternalConnected".into(), Value::from(true));
+        assert_eq!(system_load(&d), Some(5.23));
+        assert!(flag(&d, "ExternalConnected"));
     }
 
     #[test]

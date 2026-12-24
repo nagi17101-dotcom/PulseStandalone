@@ -17,7 +17,9 @@ struct PulseApp: App {
             .tint(.pulse)
             .onChange(of: phase) { _, next in
                 model.setForeground(next != .background)
+                if next == .active { model.resume() }
             }
+            .onAppear { model.resume() }
         }
     }
 }

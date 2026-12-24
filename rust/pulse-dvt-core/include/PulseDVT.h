@@ -9,8 +9,12 @@ extern "C" {
 // Values with no sample are NaN. Status codes are documented in README.md.
 typedef struct {
     double fps, low1, low5, jitter, frame_ms, watts, amps, volts;
-    uint64_t sequence;
-    int32_t stage, error, detail, source, power, warning;
+    double battery_c, cpu, app_cpu, app_ram, gpu, renderer, tiler;
+    // live_w estimates system_w between its readings, about 20 s apart.
+    double live_w, live_error, system_w;
+    double core0, core1, core2, core3, core4, core5, core6, core7;
+    uint64_t sequence, ticks, readings;
+    int32_t stage, error, detail, source, power, warning, load, cores;
 } PulseSnapshot;
 
 // All inputs are borrowed only for the duration of the call.
@@ -22,6 +26,8 @@ int32_t pulse_mock(void);
 PulseSnapshot pulse_snapshot(void);
 // Read before pulse_stop. Writes a NUL-terminated ASCII description when capacity > 0.
 void pulse_tcp_error(char *buffer, size_t capacity);
+// UTF-8 name of the busiest app, or empty.
+void pulse_app_name(char *buffer, size_t capacity);
 void pulse_stop(void);
 #ifdef __cplusplus
 }
