@@ -24,6 +24,7 @@ def check_plist(info):
     require(info.get("CFBundlePackageType") == "APPL", "Expected APPL")
     require(info.get("UIBackgroundModes") == ["audio"], "Unexpected background modes")
     require(info.get("NSLocalNetworkUsageDescription"), "Missing local network purpose")
+    require("_apple-mobdev2._tcp" in info.get("NSBonjourServices", []), "Missing local device browse service")
     require("NSExtension" not in info, "Unexpected app extension")
 
 
@@ -71,9 +72,9 @@ def sources():
     require('#include "PulseDVT.h"' in bridge, "Missing C bridge")
     rust = (CORE / "src/lib.rs").read_text(encoding="utf-8")
     swift = "\n".join(f.read_text(encoding="utf-8") for f in APP.glob("*.swift"))
-    functions = set(re.findall(r"\b(pulse_[a-z]+)\(", header))
-    require(functions == set(re.findall(r'extern "C" fn (pulse_[a-z]+)\(', rust))
-            == set(re.findall(r"\b(pulse_[a-z]+)\(", swift)), "FFI function mismatch")
+    functions = set(re.findall(r"\b(pulse_[a-z_]+)\(", header))
+    require(functions == set(re.findall(r'extern "C" fn (pulse_[a-z_]+)\(', rust))
+            == set(re.findall(r"\b(pulse_[a-z_]+)\(", swift)), "FFI function mismatch")
     mapping = {"double": "f64", "uint64_t": "u64", "int32_t": "i32"}
     fields = [(key.strip(), mapping[typ])
               for typ, names in re.findall(r"(double|u?int\d+_t) ([^;]+);", header.split("} PulseSnapshot;")[0])
