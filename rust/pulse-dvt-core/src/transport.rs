@@ -30,8 +30,13 @@ fn tcp_failure(addr: SocketAddr, state: &Shared, error: io::Error) -> i32 {
 }
 
 async fn tcp(addr: SocketAddr, state: &Shared) -> Result<TcpStream> {
+    connect_with_deadline(addr, state, Duration::from_secs(9), TcpStream::connect(addr)).await
+}
+
+async fn connect_with_deadline(addr: SocketAddr, state: &Shared, deadline: Duration,
+                               connect: impl Future<Output = io::Result<TcpStream>>) -> Result<TcpStream> {
     // A Tokio deadline has no OS errno. Preserve that distinction from ETIMEDOUT.
-    timeout(Duration::from_secs(9), TcpStream::connect(addr)).await
+    timeout(deadline, connect).await
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
         .map_err(|e| tcp_failure(addr, state, e))
 }
@@ -227,16 +232,31 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn refused_loopback_is_a_real_socket_error() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let addr = socket.local_addr().unwrap();
+    async fn loopback_can_connect() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
         let state = Shared::default();
-        assert_eq!(tcp(addr, &state).await.unwrap_err(), 203);
+        let client = tcp(addr, &state).await.unwrap();
+        assert_eq!(client.peer_addr().unwrap(), addr);
+        assert!(state.lock().unwrap().tcp_error.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn refused_and_unanswered_connections_are_distinct() {
+        // A closed port may silently drop SYNs on a hosted runner. Supply both
+        // outcomes explicitly so the test doesn't depend on its firewall.
+        let addr = "127.0.0.1:62078".parse().unwrap();
+        let state = Shared::default();
+        let refused = std::future::ready(Err(io::ErrorKind::ConnectionRefused.into()));
+        let result = connect_with_deadline(addr, &state, Duration::from_secs(1), refused).await;
+        assert_eq!(result.unwrap_err(), 203);
+        assert!(state.lock().unwrap().tcp_error.as_ref().unwrap().ends_with("ConnectionRefused"));
+        let result = connect_with_deadline(addr, &state, Duration::from_millis(1),
+                                           std::future::pending()).await;
+        assert_eq!(result.unwrap_err(), 204);
         let s = state.lock().unwrap();
-        assert_ne!(s.sample.detail, 0);
-        assert_eq!(io::Error::from_raw_os_error(s.sample.detail).kind(), io::ErrorKind::ConnectionRefused);
-        assert_eq!(s.tcp_error, Some(format!("{addr} | std::io::ErrorKind::ConnectionRefused")));
+        assert_eq!(s.sample.detail, 0);
+        assert_eq!(s.tcp_error, Some(format!("{addr} | std::io::ErrorKind::TimedOut")));
     }
 
     #[test]
