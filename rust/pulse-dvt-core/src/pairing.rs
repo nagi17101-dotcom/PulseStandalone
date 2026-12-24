@@ -1,150 +1,71 @@
 use super::Result;
-use plist::{Dictionary, Value};
-use rustls::{
-    ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{ring::default_provider, verify_tls12_signature, verify_tls13_signature},
-    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
-};
-use std::{fs::File, io::{Cursor, Read}, sync::Arc};
+use idevice::remote_pairing::RpPairingFile;
+use plist::Value;
+use std::{fs::File, io::{Cursor, Read}};
 
-pub struct Record {
-    pub host: String,
-    pub buid: String,
-    pub udid: Option<String>,
-    pub tls: Arc<ClientConfig>,
-}
+const LIMIT: u64 = 1_048_576;
 
-#[derive(Debug)]
-struct Pin(CertificateDer<'static>);
-
-impl ServerCertVerifier for Pin {
-    fn verify_server_cert(
-        &self, leaf: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>,
-        _: &[u8], _: UnixTime,
-    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
-        if leaf.as_ref() != self.0.as_ref() {
-            return Err(rustls::Error::General("DeviceCertificate mismatch".into()));
-        }
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(&self, msg: &[u8], cert: &CertificateDer<'_>,
-        sig: &DigitallySignedStruct) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(msg, cert, sig, &default_provider().signature_verification_algorithms)
-    }
-
-    fn verify_tls13_signature(&self, msg: &[u8], cert: &CertificateDer<'_>,
-        sig: &DigitallySignedStruct) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(msg, cert, sig, &default_provider().signature_verification_algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        default_provider().signature_verification_algorithms.supported_schemes()
-    }
-}
-
-fn data<'a>(dict: &'a Dictionary, key: &str) -> Result<&'a [u8]> {
-    dict.get(key).and_then(Value::as_data).filter(|b| !b.is_empty()).ok_or(105)
-}
-
-fn certificate(dict: &Dictionary, key: &str) -> Result<CertificateDer<'static>> {
-    let bytes = data(dict, key)?;
-    let cert = if bytes.starts_with(b"-----") {
-        CertificateDer::from_pem_slice(bytes).map_err(|_| 105)?
-    } else { CertificateDer::from(bytes.to_vec()) };
-    RootCertStore::empty().add(cert.clone()).map_err(|_| 105)?;
-    Ok(cert)
-}
-
-pub fn valid_udid(value: &str) -> bool {
-    let hex = |s: &str| s.bytes().all(|c| c.is_ascii_hexdigit());
-    (value.len() == 40 && hex(value)) ||
-        value.split_once('-').is_some_and(|(a,b)| a.len() == 8 && b.len() == 16 && hex(a) && hex(b))
-}
-
-fn identifier(dict: &Dictionary, key: &str) -> Result<String> {
-    let id = dict.get(key).and_then(Value::as_string).ok_or(103)?;
-    // Windows pairing records can use identifiers outside the UUID format.
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return Err(103);
-    }
-    Ok(id.to_owned())
-}
-
-pub fn read(path: String) -> Result<Record> {
+pub fn read(path: String) -> Result<RpPairingFile> {
     let mut bytes = Vec::new();
-    File::open(path).map_err(|_| 100)?.take(1_048_577)
+    File::open(path).map_err(|_| 100)?.take(LIMIT + 1)
         .read_to_end(&mut bytes).map_err(|_| 100)?;
-    if bytes.len() > 1_048_576 { return Err(101); }
+    if bytes.len() as u64 > LIMIT { return Err(101); }
+    parse(&bytes)
+}
+
+fn parse(bytes: &[u8]) -> Result<RpPairingFile> {
     let dict = Value::from_reader(Cursor::new(bytes)).map_err(|_| 102)?
         .into_dictionary().ok_or(102)?;
-    let host = identifier(&dict, "HostID")?;
-    let buid = identifier(&dict, "SystemBUID")?;
-    let udid = dict.get("UDID").or_else(|| dict.get("UniqueDeviceID"))
-        .map(|v| v.as_string().filter(|id| valid_udid(id)).map(str::to_owned).ok_or(104))
-        .transpose()?;
-    let device = certificate(&dict, "DeviceCertificate")?;
-    let host_cert = certificate(&dict, "HostCertificate")?;
-    certificate(&dict, "RootCertificate")?;
-    let bytes = data(&dict, "HostPrivateKey").map_err(|_| 106)?;
-    let key = if bytes.starts_with(b"-----") {
-        PrivateKeyDer::from_pem_slice(bytes).map_err(|_| 106)?
-    } else { PrivateKeyDer::try_from(bytes.to_vec()).map_err(|_| 106)? };
-    let mut tls = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_safe_default_protocol_versions().map_err(|_| 106)?
-        .dangerous().with_custom_certificate_verifier(Arc::new(Pin(device)))
-        .with_client_auth_cert(vec![host_cert], key).map_err(|_| 106)?;
-    tls.enable_sni = false;
-    tls.resumption = rustls::client::Resumption::disabled();
-    Ok(Record { host, buid, udid, tls: Arc::new(tls) })
+    if !dict.contains_key("private_key") {
+        // A lockdown record has a HostID. It can't open a Remote Pairing session.
+        return Err(if dict.contains_key("HostID") { 103 } else { 102 });
+    }
+    let record = RpPairingFile::from_bytes(bytes).map_err(|_| 106)?;
+    if record.identifier.is_empty() || record.e_private_key.verifying_key() != record.e_public_key {
+        return Err(106);
+    }
+    Ok(record)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Dictionary, Value, identifier};
+    use super::*;
 
-    #[test]
-    fn accepts_windows_pairing_identifiers() {
-        let mut dict = Dictionary::new();
-        for (host, buid) in [
-            ("WinHost-17Pro", "A1B2C3D4-0123456789ABCDEF"),
-            ("12345678-90AB-CDEF-1234-567890ABCDEF", "Windows0123456789ABCDEF01"),
-        ] {
-            dict.insert("HostID".into(), Value::String(host.into()));
-            dict.insert("SystemBUID".into(), Value::String(buid.into()));
-            assert_eq!(identifier(&dict, "HostID").unwrap(), host);
-            assert_eq!(identifier(&dict, "SystemBUID").unwrap(), buid);
-        }
+    fn plist(edit: impl FnOnce(&mut plist::Dictionary)) -> Vec<u8> {
+        let bytes = RpPairingFile::generate("Pulse").to_bytes();
+        let mut dict = Value::from_reader(Cursor::new(bytes)).unwrap().into_dictionary().unwrap();
+        edit(&mut dict);
+        let mut out = Vec::new();
+        Value::Dictionary(dict).to_writer_xml(&mut out).unwrap();
+        out
     }
 
     #[test]
-    fn rejects_missing_non_string_and_unsafe_identifiers() {
-        for key in ["HostID", "SystemBUID"] {
-            let mut dict = Dictionary::new();
-            assert_eq!(identifier(&dict, key), Err(103));
-            dict.insert(key.into(), Value::Boolean(true));
-            assert_eq!(identifier(&dict, key), Err(103));
-            for id in ["", " host", "abc\n", "a_b", "a/b", "a.b", "ü"] {
-                dict.insert(key.into(), Value::String(id.into()));
-                assert_eq!(identifier(&dict, key), Err(103), "{key}: {id:?}");
-            }
-        }
+    fn accepts_remote_pairing_record() {
+        assert!(!parse(&plist(|_| {})).unwrap().identifier.is_empty());
     }
 
     #[test]
-    fn malformed_plist_fails_before_connect() {
-        let path = std::env::temp_dir().join(format!("pulse-{}.plist", std::process::id()));
-        std::fs::write(&path, b"invalid").unwrap();
-        let outcome = super::read(path.to_string_lossy().into_owned());
-        std::fs::remove_file(path).unwrap();
-        assert!(matches!(outcome, Err(102)));
+    fn lockdown_record_has_its_own_code() {
+        let old = plist(|d| {
+            d.clear();
+            d.insert("HostID".into(), Value::String("WinHost".into()));
+        });
+        assert_eq!(parse(&old).err(), Some(103));
+        assert_eq!(parse(&plist(|d| d.clear())).err(), Some(102));
+        assert_eq!(parse(b"invalid").err(), Some(102));
     }
 
     #[test]
-    fn device_ids() {
-        assert!(super::valid_udid("00008110-00123456789ABCDE"));
-        assert!(super::valid_udid(&"a".repeat(40)));
-        assert!(!super::valid_udid("00008110-INVALID"));
+    fn rejects_damaged_or_mismatched_keys() {
+        let short = plist(|d| { d.insert("private_key".into(), Value::Data(vec![1; 31])); });
+        let other = plist(|d| { d.insert("private_key".into(), Value::Data(vec![1; 32])); });
+        let unnamed = plist(|d| { d.remove("identifier"); });
+        for bytes in [short, other, unnamed] { assert_eq!(parse(&bytes).err(), Some(106)); }
+    }
+
+    #[test]
+    fn missing_file() {
+        assert_eq!(read("/nonexistent/pulse.plist".into()).err(), Some(100));
     }
 }

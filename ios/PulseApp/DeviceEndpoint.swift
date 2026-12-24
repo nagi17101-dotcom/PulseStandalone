@@ -1,8 +1,10 @@
 import Foundation
 import Darwin
 
-struct LockdownEndpoint {
+struct DeviceEndpoint {
     enum Invalid: Error { case address, port }
+    // Used when Bonjour does not reveal the Remote Pairing port.
+    static let usualPort: UInt16 = 49152
     let host: String
     let port: UInt16
     var label: String {
@@ -15,6 +17,8 @@ struct LockdownEndpoint {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func isAutomatic(_ portText: String) -> Bool { clean(portText).isEmpty }
+
     init(address: String, portText: String) throws {
         var ip = Self.clean(address)
         if ip.hasPrefix("["), ip.hasSuffix("]"), ip.contains(":") {
@@ -26,7 +30,7 @@ struct LockdownEndpoint {
               inet_pton(AF_INET, ip, &v4) == 1 || inet_pton(AF_INET6, ip, &v6) == 1 else {
             throw Invalid.address
         }
-        // Only accept an unambiguous thousands group, e.g. Turkish "62.078".
+        // Only accept an unambiguous thousands group, e.g. Turkish "49.152".
         // Never parse as a floating-point or locale-formatted number.
         var digits = Self.clean(portText)
         if digits.range(of: #"^[1-9][0-9]?[. \u00A0\u202F][0-9]{3}$"#,

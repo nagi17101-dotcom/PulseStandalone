@@ -7,7 +7,7 @@ target=aarch64-apple-ios
 export CARGO_TARGET_DIR="$root/build/cargo"
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 mkdir -p build
-xcrun --sdk macosx swiftc ios/PulseApp/LockdownEndpoint.swift scripts/EndpointTests.swift -o build/endpoint-tests
+xcrun --sdk macosx swiftc ios/PulseApp/DeviceEndpoint.swift scripts/EndpointTests.swift -o build/endpoint-tests
 build/endpoint-tests -AppleLocale tr_TR
 build/endpoint-tests -AppleLocale en_US
 # Inspect rustc's own LLVM objects with the matching reader. Apple's nm

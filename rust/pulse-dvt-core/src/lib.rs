@@ -3,6 +3,7 @@ mod metrics;
 mod pairing;
 mod transport;
 
+use idevice::remote_pairing::RpPairingFile;
 use std::{
     ffi::{CStr, c_char},
     net::SocketAddr,
@@ -63,7 +64,7 @@ struct Session {
 }
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
-fn launch(job: Option<(pairing::Record, SocketAddr, Vec<u8>, f64)>) -> i32 {
+fn launch(job: Option<(RpPairingFile, SocketAddr, Vec<u8>, f64)>) -> i32 {
     pulse_stop();
     let state = Shared::default();
     let worker = state.clone();

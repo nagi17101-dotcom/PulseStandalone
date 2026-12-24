@@ -24,7 +24,7 @@ def check_plist(info):
     require(info.get("CFBundlePackageType") == "APPL", "Expected APPL")
     require(info.get("UIBackgroundModes") == ["audio"], "Unexpected background modes")
     require(info.get("NSLocalNetworkUsageDescription"), "Missing local network purpose")
-    require("_apple-mobdev2._tcp" in info.get("NSBonjourServices", []), "Missing local device browse service")
+    require("_remotepairing._tcp" in info.get("NSBonjourServices", []), "Missing local device browse service")
     require("NSExtension" not in info, "Unexpected app extension")
 
 

@@ -8,8 +8,8 @@ struct Setup: View {
     private enum Field: Hashable { case address, port }
     @FocusState private var editing: Field?
     private let steps = [
-        "Eşleştirme kaydı", "Yerel ağ ve TCP", "Lockdown · TLS ve UDID",
-        "CoreDevice Proxy", "RSD · Instruments", "DVT kanalı", "Telemetri akışı"
+        "Eşleştirme kaydı", "Yerel ağ ve TCP", "Eşleştirme doğrulaması",
+        "Şifreli tünel", "RSD · Instruments", "DVT kanalı", "Telemetri akışı"
     ]
 
     var body: some View {
@@ -22,7 +22,7 @@ struct Setup: View {
                 } footer: {
                     Text("Kare ve güç verilerini çevrimdışı üretir. Pil ve termal durum cihazdan okunur.")
                 }
-                Section("Eşleştirme") {
+                Section {
                     Button { importing = true } label: {
                         Label(model.paired ? "Kaydı değiştir" : "Pairing dosyası seç", systemImage: "doc.badge.plus")
                     }
@@ -31,6 +31,9 @@ struct Setup: View {
                             .font(.subheadline)
                         Button("Kaydı sil", role: .destructive) { deleting = true }
                     }
+                }
+                header: { Text("Eşleştirme") } footer: {
+                    Text("StikDebug → Settings → Pair a Device ile eşleştirin. Tamamlanınca Export Pairing File ile Dosyalar’a kaydedip buradan seçin.")
                 }
                 .disabled(model.running)
                 Section {
@@ -43,13 +46,13 @@ struct Setup: View {
                             .focused($editing, equals: .address)
                     }
                     HStack {
-                        Text("Lockdown portu")
-                        TextField("Port", text: $model.port)
+                        Text("Port")
+                        TextField("Otomatik", text: $model.port)
                             .keyboardType(.numberPad).multilineTextAlignment(.trailing)
                             .focused($editing, equals: .port)
                     }
                 } header: { Text("Uç nokta") } footer: {
-                    Text("Aynı iPhone’un lockdownd ve dinamik servis portlarına ulaşan bir yol gerekir. Pulse VPN başlatmaz.")
+                    Text("Önce Clash Mi’de loopback.yaml profilini bağlayın. Portu boş bırakın, Pulse kendisi bulur.")
                 }
                 .disabled(model.running)
                 Section {
@@ -141,32 +144,25 @@ private func diagnosis(_ code: Int32) -> String {
     switch code {
     case 100: return "Dosya okunamadı veya kaydedilemedi. Kaydı yeniden seçin."
     case 101: return "Dosya 1 MiB sınırını aşıyor."
-    case 102: return "Geçerli bir .mobiledevicepairing plist dosyası seçin."
-    case 103: return "HostID veya SystemBUID geçersiz."
-    case 104: return "UDID biçimi geçersiz."
-    case 105: return "Cihaz, host veya kök sertifikası geçersiz."
-    case 106: return "Host anahtarı okunamadı veya sertifikayla uyuşmuyor."
+    case 102: return "Bu bir eşleştirme dosyası değil. StikDebug’dan dışa aktarılan dosyayı seçin."
+    case 103: return "Bu eski tür (lockdown) kayıt. StikDebug’dan dışa aktarılan dosyayı seçin."
+    case 106: return "Eşleştirme anahtarı bozuk. Dosyayı yeniden dışa aktarın."
     case 200: return "Sayısal IPv4 / IPv6 adresi ve 1–65535 arası port girin."
     case 201: return "TCP erişimi reddedildi. Yerel ağ iznini ve ağ kurallarını kontrol edin."
-    case 203: return "TCP bağlantısı kurulamadı."
-    case 204: return "TCP zaman aşımı. Tüneli ve portu kontrol edin."
-    case 300: return "Lockdown oturumu zaman aşımına uğradı."
-    case 301: return "Lockdown yanıtı eksik veya bozuk."
-    case 302: return "Lockdown isteği reddetti veya TLS sunmadı."
-    case 303: return "TLS el sıkışması başarısız."
-    case 304: return "Sunucu sertifikası pairing kaydıyla uyuşmuyor."
-    case 305: return "HostID reddedildi. Eşleştirmeyi yenileyin."
-    case 306: return "Cihazın kilidini açın."
-    case 307: return "Cihaz UDID doğrulaması başarısız."
-    case 400: return "CoreDevice zaman aşımı."
-    case 402: return "Servis başlatılamadı. Geliştirici Modu’nu kontrol edin."
-    case 403: return "Dinamik servis portuna erişilemiyor."
-    case 404: return "CoreDevice tünel görüşmesi başarısız."
+    case 203: return "TCP bağlantısı kurulamadı. Clash Mi’nin bağlı olduğunu kontrol edin."
+    case 204: return "TCP zaman aşımı. Clash Mi’nin bağlı olduğunu kontrol edin."
+    case 300: return "Eşleştirme doğrulaması zaman aşımına uğradı."
+    case 301: return "Eşleştirme servisi yanıtı eksik veya bozuk."
+    case 305: return "iPhone bu kaydı tanımadı. StikDebug’da yeniden eşleştirip dosyayı değiştirin."
+    case 400: return "Tünel zaman aşımı."
+    case 402: return "iPhone tüneli açmadı. Geliştirici Modu’nu kontrol edin."
+    case 403: return "Tünel portuna erişilemiyor."
+    case 404: return "Şifreli tünel görüşmesi başarısız."
     case 405: return "Uygulama içi TCP adaptörü başlatılamadı."
     case 410: return "RSD zaman aşımı."
     case 411: return "RSD portuna erişilemiyor."
     case 412: return "RemoteXPC görüşmesi başarısız."
-    case 413: return "Instruments ilan edilmedi. Geliştirici disk görüntüsünü kontrol edin."
+    case 413: return "Geliştirici disk görüntüsü bağlı değil. StikDebug’ı açıp uygulama listesini bekleyin, sonra yeniden deneyin."
     case 500: return "İzleme yapılandırması oluşturulamadı."
     case 501: return "DVT görüşmesi zaman aşımı."
     case 502: return "DVT servisine bağlanılamadı."

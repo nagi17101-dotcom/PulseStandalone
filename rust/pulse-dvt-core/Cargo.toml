@@ -9,12 +9,9 @@ name = "pulse_dvt"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-idevice = { version = "=0.1.68", default-features = false, features = ["ring", "tcp", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "graphics", "diagnostics_relay"] }
+idevice = { version = "=0.1.68", default-features = false, features = ["ring", "tcp", "remote_pairing", "tunnel_tcp_stack", "rsd", "dvt", "graphics", "diagnostics_relay", "heartbeat"] }
 plist = "=1.8.0"
 tokio = { version = "=1.49.0", features = ["rt", "time", "net", "io-util", "sync", "macros"] }
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
-rustls = { version = "=0.23.37", default-features = false, features = ["std", "ring", "tls12"] }
-ring = "=0.17.14"
 
 [profile.release]
 opt-level = "s"

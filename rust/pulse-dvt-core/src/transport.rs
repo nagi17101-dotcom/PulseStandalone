@@ -1,15 +1,16 @@
-use crate::{Result, Shared, dtx, pairing::{Record, valid_udid}, update};
+use crate::{Result, Shared, dtx, update};
 use idevice::{
-    Idevice, IdeviceService, ReadWrite, RsdService,
-    core_device_proxy::CoreDeviceProxy, diagnostics_relay::DiagnosticsRelayClient,
+    IdeviceError, ReadWrite, RsdService,
+    diagnostics_relay::DiagnosticsRelayClient,
     dvt::{graphics::GraphicsClient, remote_server::RemoteServerClient},
+    heartbeat::HeartbeatClient,
+    remote_pairing::{RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native},
     rsd::RsdHandshake,
+    tcp::{adapter::Adapter, handle::AdapterHandle},
 };
-use plist::{Dictionary, Value};
-use rustls::pki_types::ServerName;
-use std::{future::Future, io::{self, Cursor}, net::SocketAddr};
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream, time::{Duration, sleep, timeout}};
-use tokio_rustls::TlsConnector;
+use plist::Dictionary;
+use std::{future::Future, io, net::{IpAddr, SocketAddr}};
+use tokio::{net::TcpStream, time::{Duration, sleep, timeout}};
 
 type Socket = Box<dyn ReadWrite>;
 
@@ -41,64 +42,49 @@ async fn connect_with_deadline(addr: SocketAddr, state: &Shared, deadline: Durat
         .map_err(|e| tcp_failure(addr, state, e))
 }
 
-async fn secure(stream: TcpStream, record: &Record) -> Result<Socket> {
-    let tls = TlsConnector::from(record.tls.clone())
-        .connect(ServerName::try_from("Device").map_err(|_| 303)?, stream)
-        .await.map_err(|e| if e.to_string().contains("DeviceCertificate") { 304 } else { 303 })?;
-    Ok(Box::new(tls))
+// Prove possession of the paired key. Never fall back to a new pairing here:
+// that would put an unexpected prompt on screen in the middle of a measurement.
+async fn verify(stream: TcpStream, record: &mut RpPairingFile)
+    -> Result<RemotePairingClient<RpPairingSocket<TcpStream>>> {
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), "Pulse");
+    client.attempt_pair_verify().await.map_err(|_| 301)?;
+    client.validate_pairing(record).await.map_err(|e| match e {
+        IdeviceError::Socket(_) => 301,
+        _ => 305,
+    })?;
+    Ok(client)
 }
 
-async fn request(io: &mut dyn ReadWrite, name: &str, fields: &[(&str, &str)]) -> Result<Dictionary> {
-    let mut req = Dictionary::new();
-    req.insert("Request".into(), Value::String(name.into()));
-    req.insert("Label".into(), Value::String("Pulse".into()));
-    for &(key, val) in fields { req.insert(key.into(), Value::String(val.into())); }
-    let mut bytes = Vec::new();
-    Value::Dictionary(req).to_writer_xml(&mut bytes).map_err(|_| 301)?;
-    io.write_u32(bytes.len() as u32).await.map_err(|_| 301)?;
-    io.write_all(&bytes).await.map_err(|_| 301)?;
-    io.flush().await.map_err(|_| 301)?;
-    let size = io.read_u32().await.map_err(|_| 301)? as usize;
-    if !(1..=1_048_576).contains(&size) { return Err(301); }
-    bytes.resize(size, 0);
-    io.read_exact(&mut bytes).await.map_err(|_| 301)?;
-    let response = Value::from_reader(Cursor::new(bytes)).map_err(|_| 301)?
-        .into_dictionary().ok_or(301)?;
-    if let Some(err) = response.get("Error") {
-        return Err(match err.as_string() {
-            Some("InvalidHostID") => 305,
-            Some("PasswordProtected" | "DeviceLocked") => 306,
-            Some("InvalidService" | "ServiceProhibited") => 402,
-            _ => 302,
-        });
-    }
-    Ok(response)
-}
-
-async fn session(mut stream: TcpStream, record: &Record) -> Result<Socket> {
-    let reply = request(&mut stream, "StartSession",
-        &[("HostID", &record.host), ("SystemBUID", &record.buid)]).await?;
-    if reply.get("EnableSessionSSL").and_then(Value::as_boolean) != Some(true) {
-        return Err(302);
-    }
-    let mut tls = secure(stream, record).await?;
-    let reply = request(&mut *tls, "GetValue", &[("Key", "UniqueDeviceID")]).await?;
-    let id = reply.get("Value").and_then(Value::as_string).filter(|id| valid_udid(id)).ok_or(307)?;
-    if record.udid.as_ref().is_some_and(|expected| !id.eq_ignore_ascii_case(expected)) {
-        return Err(307);
-    }
-    Ok(tls)
-}
-
-async fn service(lock: &mut Socket, addr: SocketAddr, record: &Record, name: &str) -> Result<Idevice> {
-    let reply = request(&mut **lock, "StartService", &[("Service", name)]).await?;
-    let port = reply.get("Port").and_then(Value::as_unsigned_integer)
-        .and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).ok_or(402)?;
+// The device opens a one-off port for the encrypted tunnel. Everything after
+// this point travels through a TCP stack inside the app.
+async fn tunnel(client: &mut RemotePairingClient<RpPairingSocket<TcpStream>>, addr: SocketAddr)
+    -> Result<(AdapterHandle, u16)> {
+    let port = client.create_tcp_listener().await.map_err(|_| 402)?;
     let stream = TcpStream::connect(SocketAddr::new(addr.ip(), port)).await.map_err(|_| 403)?;
-    let socket: Socket = if reply.get("EnableServiceSSL").and_then(Value::as_boolean) == Some(true) {
-        secure(stream, record).await?
-    } else { Box::new(stream) };
-    Ok(Idevice::new(socket, "Pulse"))
+    let tunnel = connect_tls_psk_tunnel_native(stream, client.encryption_key())
+        .await.map_err(|_| 404)?;
+    let host: IpAddr = tunnel.info.client_address.parse().map_err(|_| 405)?;
+    let device: IpAddr = tunnel.info.server_address.parse().map_err(|_| 405)?;
+    let mss = (tunnel.info.mtu as usize).saturating_sub(60); // IPv6 + TCP headers
+    let rsd = tunnel.info.server_rsd_port;
+    let mut adapter = Adapter::new(Box::new(tunnel.into_inner()), host, device);
+    adapter.set_mss(mss);
+    Ok((adapter.to_async_handle(), rsd))
+}
+
+// Optional services must not take the frame measurement down with them.
+async fn optional<T: RsdService>(adapter: &mut AdapterHandle, rsd: &mut RsdHandshake) -> Option<T> {
+    timeout(Duration::from_secs(5), T::connect_rsd(adapter, rsd)).await.ok()?.ok()
+}
+
+// iOS closes the shim services when nobody answers its heartbeat.
+async fn heartbeat(client: Option<HeartbeatClient>) {
+    let Some(mut client) = client else { return };
+    let mut wait = 30;
+    while let Ok(interval) = client.get_marco(wait).await {
+        if client.send_polo().await.is_err() { return; }
+        wait = interval.saturating_add(5);
+    }
 }
 
 fn power_reading(d: &Dictionary) -> Option<(f64, f64)> {
@@ -112,15 +98,11 @@ fn power_reading(d: &Dictionary) -> Option<(f64, f64)> {
     Some((mv as f64 / 1000.0, ma as f64 / 1000.0))
 }
 
-async fn battery(state: &Shared, mut lock: Socket, addr: SocketAddr, record: Record) {
-    let Ok(device) = limit(601, service(&mut lock, addr, &record,
-        &DiagnosticsRelayClient::service_name())).await else {
+async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
+    let Some(mut relay) = relay else {
         update(state, |s| s.power = -1);
         return;
     };
-    drop(lock);
-    drop(record);
-    let mut relay = DiagnosticsRelayClient::new(device);
     let classes = ["AppleSmartBattery", "IOPMPowerSource"];
     let mut class = 0;
     loop {
@@ -149,25 +131,23 @@ async fn battery(state: &Shared, mut lock: Socket, addr: SocketAddr, record: Rec
     }
 }
 
-pub async fn run(state: &Shared, record: Record, addr: SocketAddr,
+pub async fn run(state: &Shared, mut record: RpPairingFile, addr: SocketAddr,
                  archive: Vec<u8>, scale: f64) -> Result<()> {
     update(state, |s| s.stage = 2);
     let raw = tcp(addr, state).await?;
     update(state, |s| s.stage = 3);
-    let mut lock = limit(300, session(raw, &record)).await?;
+    let mut client = limit(300, verify(raw, &mut record)).await?;
+    drop(record);
     update(state, |s| s.stage = 4);
-    let proxy = limit(400, async {
-        let dev = service(&mut lock, addr, &record, &CoreDeviceProxy::service_name()).await?;
-        CoreDeviceProxy::new(dev).await.map_err(|_| 404)
-    }).await?;
-    let port = proxy.tunnel_info().server_rsd_port;
-    let mut adapter = proxy.create_software_tunnel().map_err(|_| 405)?.to_async_handle();
+    let (mut adapter, port) = limit(400, tunnel(&mut client, addr)).await?;
     update(state, |s| s.stage = 5);
     let mut rsd = limit(410, async {
         let stream = adapter.connect(port).await.map_err(|_| 411)?;
         RsdHandshake::new(stream).await.map_err(|_| 412)
     }).await?;
     let dvt_port = rsd.services.get("com.apple.instruments.dtservicehub").ok_or(413)?.port;
+    let pulse = optional::<HeartbeatClient>(&mut adapter, &mut rsd).await;
+    let relay = optional::<DiagnosticsRelayClient>(&mut adapter, &mut rsd).await;
     update(state, |s| s.stage = 6);
     let monitoring = async {
         let stream = limit(501, async { adapter.connect(dvt_port).await.map_err(|_| 502) }).await?;
@@ -202,28 +182,29 @@ pub async fn run(state: &Shared, record: Record, addr: SocketAddr,
             }
         }
     };
-    let power = battery(state, lock, addr, record);
+    let side = async { tokio::join!(battery(state, relay), heartbeat(pulse)) };
     tokio::pin!(monitoring);
     tokio::select! {
         result = &mut monitoring => result,
-        _ = power => monitoring.await,
+        _ = side => monitoring.await,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plist::Value;
 
     #[test]
     fn tcp_failure_preserves_kind_address_and_os_error() {
         let state = Shared::default();
-        let addr = "[::1]:62078".parse().unwrap();
+        let addr = "[::1]:49152".parse().unwrap();
         let denied = io::Error::from_raw_os_error(1); // EPERM on Darwin
         assert_eq!(tcp_failure(addr, &state, denied), 201);
         {
             let s = state.lock().unwrap();
             assert_eq!(s.sample.detail, 1);
-            assert_eq!(s.tcp_error.as_deref(), Some("[::1]:62078 | std::io::ErrorKind::PermissionDenied"));
+            assert_eq!(s.tcp_error.as_deref(), Some("[::1]:49152 | std::io::ErrorKind::PermissionDenied"));
         }
         assert_eq!(tcp_failure(addr, &state, io::ErrorKind::TimedOut.into()), 204);
         let s = state.lock().unwrap();
@@ -245,7 +226,7 @@ mod tests {
     async fn refused_and_unanswered_connections_are_distinct() {
         // A closed port may silently drop SYNs on a hosted runner. Supply both
         // outcomes explicitly so the test doesn't depend on its firewall.
-        let addr = "127.0.0.1:62078".parse().unwrap();
+        let addr = "127.0.0.1:49152".parse().unwrap();
         let state = Shared::default();
         let refused = std::future::ready(Err(io::ErrorKind::ConnectionRefused.into()));
         let result = connect_with_deadline(addr, &state, Duration::from_secs(1), refused).await;

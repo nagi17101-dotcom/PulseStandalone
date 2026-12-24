@@ -13,7 +13,7 @@ final class Telemetry: ObservableObject {
     let hud = PictureInPicture()
     @Published var tab = 1
     @Published var address = UserDefaults.standard.string(forKey: "address") ?? "10.7.0.1"
-    @Published var port = UserDefaults.standard.string(forKey: "port") ?? "62078"
+    @Published var port = UserDefaults.standard.string(forKey: "pairingPort") ?? ""
     @Published private(set) var mock = false
     @Published private(set) var sample = pulse_snapshot()
     @Published private(set) var history = [Point]()
@@ -30,6 +30,9 @@ final class Telemetry: ObservableObject {
     private var timer: Timer?
     private var browser: NWBrowser?
     private var browseResponded = false
+    private var resolver: NWConnection?
+    private var foundPort: UInt16?
+    private var foundLocally = false
     private var permissionTask: Task<Void, Never>?
     private var foreground = true
     private let record = URL.documentsDirectory.appending(path: "Pulse.mobiledevicepairing")
@@ -82,7 +85,7 @@ final class Telemetry: ObservableObject {
         stop()
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard url.pathExtension.lowercased() == "mobiledevicepairing" else { fail(102); return }
+        guard ["plist", "mobiledevicepairing"].contains(url.pathExtension.lowercased()) else { fail(102); return }
         do {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
@@ -118,6 +121,10 @@ final class Telemetry: ObservableObject {
         browser?.cancel()
         browser = nil
         browseResponded = false
+        resolver?.cancel()
+        resolver = nil
+        foundPort = nil
+        foundLocally = false
         permissionTask?.cancel()
         permissionTask = nil
     }
@@ -167,29 +174,31 @@ final class Telemetry: ObservableObject {
         let code = pulse_validate(record.path)
         guard code == 0 else { fail(code); return }
         stage = 2
-        let endpoint: LockdownEndpoint
+        let endpoint: DeviceEndpoint
+        let automatic = DeviceEndpoint.isAutomatic(portText)
         do {
-            endpoint = try LockdownEndpoint(address: input, portText: portText)
-        } catch LockdownEndpoint.Invalid.address {
+            endpoint = try DeviceEndpoint(address: input,
+                                          portText: automatic ? String(DeviceEndpoint.usualPort) : portText)
+        } catch DeviceEndpoint.Invalid.address {
             fail(200, "Tünel IP alanı geçersiz."); return
         } catch {
-            fail(200, "Lockdown portu geçersiz."); return
+            fail(200, "Eşleştirme portu geçersiz."); return
         }
         address = endpoint.host
-        port = String(endpoint.port)
-        target = endpoint.label
+        port = automatic ? "" : String(endpoint.port)
+        target = automatic ? endpoint.host + " · port aranıyor" : endpoint.label
         UserDefaults.standard.set(address, forKey: "address")
-        UserDefaults.standard.set(port, forKey: "port")
+        UserDefaults.standard.set(port, forKey: "pairingPort")
         running = true
-        requestLocalNetwork(then: endpoint)
+        prepareNetwork(for: endpoint, findPort: automatic)
     }
 
-    // A VPN or loopback route may never trigger iOS local network privacy by itself.
-    // Browse in the foreground, without opening a throwaway TCP connection.
-    private func requestLocalNetwork(then endpoint: LockdownEndpoint) {
+    // Browsing asks for local network access while Pulse is in front, and reveals
+    // the port of this iPhone's Remote Pairing service, which iOS may change.
+    private func prepareNetwork(for endpoint: DeviceEndpoint, findPort: Bool) {
         let parameters = NWParameters()
         parameters.includePeerToPeer = true
-        let check = NWBrowser(for: .bonjour(type: "_apple-mobdev2._tcp", domain: "local."),
+        let check = NWBrowser(for: .bonjour(type: "_remotepairing._tcp", domain: "local."),
                               using: parameters)
         browser = check
         check.stateUpdateHandler = { [weak self, weak check] state in
@@ -205,23 +214,62 @@ final class Telemetry: ObservableObject {
                 self.browseResponded = true
             }
         }
+        if findPort {
+            check.browseResultsChangedHandler = { [weak self, weak check] results, _ in
+                DispatchQueue.main.async {
+                    guard let self, let check, self.browser === check else { return }
+                    self.probe(results)
+                }
+            }
+        }
         check.start(queue: .main)
         permissionTask = Task { @MainActor [weak self, weak check] in
             // Do not consume the Rust connect timeout while the system alert is visible.
-            // No discovered device is required, even if Bonjour is denied.
             var activeTicks = 0
-            while activeTicks < 24 {
+            while activeTicks < 40 {
                 do { try await Task.sleep(nanoseconds: 125_000_000) } catch { return }
                 activeTicks = UIApplication.shared.applicationState == .active ? activeTicks + 1 : 0
-                if activeTicks >= 8 && self?.browseResponded == true { break }
+                guard let self else { return }
+                let settled = !findPort || self.networkDenied || (self.foundPort != nil && self.foundLocally)
+                if activeTicks >= 8 && self.browseResponded && settled { break }
             }
             guard let self, let check, self.browser === check, self.foreground else { return }
+            var chosen = endpoint
+            if let port = self.foundPort,
+               let found = try? DeviceEndpoint(address: endpoint.host, portText: String(port)) {
+                chosen = found
+            }
             self.endBrowse()
-            self.startCore(endpoint)
+            self.target = chosen.label
+            self.startCore(chosen)
         }
     }
 
-    private func startCore(_ endpoint: LockdownEndpoint) {
+    // Other iPhones may advertise the same service. Prefer the one on loopback.
+    private func probe(_ results: Set<NWBrowser.Result>) {
+        let local = results.first { $0.interfaces.contains { $0.type == .loopback } }
+        guard let pick = local ?? results.first,
+              resolver == nil || (local != nil && !foundLocally) else { return }
+        resolver?.cancel()
+        foundLocally = local != nil
+        foundPort = nil
+        let link = NWConnection(to: pick.endpoint, using: .tcp)
+        resolver = link
+        let read: () -> Void = { [weak self, weak link] in
+            DispatchQueue.main.async {
+                guard let self, let link, self.resolver === link, self.foundPort == nil,
+                      case .hostPort(_, let port)? = link.currentPath?.remoteEndpoint,
+                      port.rawValue != 0 else { return }
+                self.foundPort = port.rawValue
+                link.cancel()
+            }
+        }
+        link.pathUpdateHandler = { _ in read() }
+        link.stateUpdateHandler = { _ in read() }
+        link.start(queue: .main)
+    }
+
+    private func startCore(_ endpoint: DeviceEndpoint) {
         do {
             // Restrict KDebug to the display subclass, without stack sampling.
             let filter = NSSet(array: [0x31800000])
@@ -260,7 +308,7 @@ final class Telemetry: ObservableObject {
                 var message = [CChar](repeating: 0, count: 256)
                 pulse_tcp_error(&message, 256)
                 let tcp = String(cString: message)
-                let os = value.detail != 0 ? LockdownEndpoint.errnoLabel(value.detail)
+                let os = value.detail != 0 ? DeviceEndpoint.errnoLabel(value.detail)
                     : value.error == 204 ? "Uygulama zaman aşımı (9 sn) · OS errno yok"
                     : "OS errno yok"
                 fail(value.error, (tcp.isEmpty ? target : tcp) + "\n" + os)

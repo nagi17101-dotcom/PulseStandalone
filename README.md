@@ -7,17 +7,19 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 1. Depo kökünü, gizli `.github` diziniyle birlikte GitHub'a gönderin. Actions sekmesindeki **Pulse unsigned IPA** her push'ta çalışır. Elle de başlatılabilir. Apple hesabı, sertifika ve pairing kaydı CI'a girmez.
 2. Başarılı çalışmanın **Pulse-unsigned** artifact'ını indirin, ZIP'i açın ve içindeki `Pulse-unsigned.ipa` dosyasını Sideloadly'ye verin. İmzalama Sideloadly'de kendi ücretsiz Apple ID'nizle yapılır. IPA imzasız hâliyle doğrudan kurulamaz. Yenilemelerde aynı Apple ID ve paket kimliğini kullanın. [Apple'ın ücretsiz hesap sınırlarına](https://developer.apple.com/support/compare-memberships/) göre cihaz başına 3 uygulama ve 10 App ID sınırı vardır. [Sideloadly](https://sideloadly.io/) ücretsiz imzanın 7 gün sonra yenilenmesini gerektirir.
 3. iOS'ta Geliştirici Modu'nu etkinleştirin ve sistemin istediği güven adımlarını tamamlayın. İlk deneme için **Kurulum → Mock modu** seçin. **Canlı → PiP aç** ile önizlemeyi yüzer pencereye taşıyın ve başka bir uygulamaya geçin. Mock etiketi PiP içinde de görünür.
-4. Gerçek bağlantı için Mock'u kapatın. **Kurulum → Pairing dosyası seç** üzerinden bu iPhone'a ait `.mobiledevicepairing` kaydını içe aktarın. Sayısal tünel IP'si ile lockdownd portunu girip **Bağlantıyı test et ve izle** düğmesine dokunun. Yerel ağ izni istenirse uygulama ön plandayken yanıtlayın. **Canlı paneli aç** ile ölçümü izleyin.
+4. Gerçek bağlantı için Mock'u kapatın. StikDebug'da **Settings → Pair a Device** ile bu iPhone'u eşleştirin, **Export Pairing File** ile dosyayı kaydedin. Pulse'ta **Kurulum → Pairing dosyası seç** ile içe aktarın. Clash Mi'de `loopback.yaml` profilini bağlayın. Portu boş bırakıp **Bağlantıyı test et ve izle** düğmesine dokunun, ardından **Canlı paneli aç** ile izleyin.
 
 ## Bağlantının sınırları
 
-- `10.7.0.1:62078` örnek bir lockdownd adresidir. iOS bu adresi kendiliğinden oluşturmaz. Harici olarak hazırlanmış bir güzergâhın hem bu porta hem de StartService ile bildirilen dinamik portlara erişmesi gerekir. Yalnızca 62078 yönlendirmesi yeterli değildir. Doğrudan RSD portu bu alana girilmez.
-- Pulse bir sistem VPN'i kurmaz. Ulaşılabilen lockdownd üzerinden CoreDeviceProxy başlatır. Uygulama içi TCP adaptörü yalnızca bu bağlantının altındaki RSD ve Instruments trafiğini taşır. Kablosuz eşleştirme, etkin geliştirici servisleri ve gerektiğinde cihaz sürümüyle uyumlu bağlı geliştirici disk görüntüsü dış önkoşullardır. Sideloadly kurulumu bunları sağlamaz.
+- Pulse, bu iPhone'un Remote Pairing servisine bağlanır. Lockdown (`62078`) kullanılmaz. `10.7.0.1` adresini Clash Mi gibi harici bir loopback VPN sağlar. iOS bu adresi kendiliğinden oluşturmaz. Güzergâh, `createListener` ile bildirilen dinamik tünel portuna da erişmelidir.
+- Port boşsa Bonjour üzerinden `_remotepairing._tcp` aranır ve loopback arayüzündeki servis tercih edilir. Bulunamazsa `49152` denenir.
+- Doğrulamadan sonra TLS-PSK üzerinden CDTunnel kurulur. RSD, Instruments, Diagnostics Relay ve Heartbeat trafiğini uygulama içi TCP adaptörü bu tünelden taşır. Pulse sistem VPN'i kurmaz.
+- Geliştirici Modu ve bağlı geliştirici disk görüntüsü dış önkoşullardır. Pulse görüntüyü bağlamaz. E413 alınırsa StikDebug'ı bir kez açın.
 - Cihaz içi ölçüm varsayımıyla Mach zaman tabanı yerel iPhone'dan alınır. Başka bir cihazı hedeflemeyin. CoreProfile ölçümü birleşik ekran olaylarını kapsar. Belirli bir oyunun GPU sunumları veya yalnız o işlemin kareleri olarak yorumlanmamalıdır. PiP içeriği de ekran kompozisyonunu etkileyebilir.
-- Eşleştirme kaydı hassas anahtarlar içerir. Yalnızca güvenilir kaydı ve yerel uç noktayı kullanın. Uygulama en çok 1 MiB XML veya ikili plist kabul eder. HostID ve SystemBUID biçimi, sertifikaların ayrıştırılması ve host anahtarı kontrol edilir. Dosyada UDID varsa denetlenir. Eksikse TLS sonrası cihazdan alınır. Eşleştirme güveni, kayıtlı cihaz sertifikasının birebir eşleşmesi ve rustls'in TLS imza doğrulamasına dayanır. Kök sertifika biçim kontrolünden geçer. Kök özel anahtarı kullanılmaz.
+- Eşleştirme kaydı telefona erişim sağlayan özel anahtar içerir. Kimseyle paylaşmayın. Uygulama en çok 1 MiB XML veya ikili plist kabul eder, `private_key`, `public_key` ve `identifier` alanlarını ve anahtar çiftinin uyumunu denetler. Eski lockdown kayıtları E103 ile reddedilir. Kayıt tanınmazsa Pulse kendiliğinden yeni eşleştirme başlatmaz.
 - Kayıt `Documents/Pulse.mobiledevicepairing` konumunda tam dosya koruması ve yedekleme dışlama işaretiyle saklanır. Yeni kayıt doğrulanmadan eskisi değiştirilmez. **Kaydı sil** yalnızca Pulse içindeki kopyayı kaldırır. IP ve port UserDefaults'ta kalır. Ölçümler bellektedir.
-- Pulse, TCP bağlantısından önce ön planda kısa bir Bonjour araması yapar. İzin penceresini iOS yönetir. Önceden verilen karar için pencere tekrar açılmayabilir. Bonjour engellense bile tünel veya loopback çalışabileceğinden Rust girilen hedefi dener. Bonjour sonuçlarından otomatik hedef seçilmez.
-- IP ve port alanları kenar boşluklarından ve görünmez biçimlendirme işaretlerinden arındırılır. `62.078` portu `62078` olarak kaydedilir. IPv6 hedefi `[::1]:62078` biçiminde gösterilir. `127.0.0.1` ve `::1` kabul edilir. Bu adreslerde bir servisin dinlemesi gerekir.
+- Pulse, TCP bağlantısından önce ön planda kısa bir Bonjour araması yapar. İzin penceresini iOS yönetir. Önceden verilen karar için pencere tekrar açılmayabilir. Bonjour engellense bile loopback çalışabileceğinden Rust hedefi dener. Bonjour sonuçlarından yalnızca port alınır, adres alınmaz.
+- IP ve port alanları kenar boşluklarından ve görünmez biçimlendirme işaretlerinden arındırılır. `49.152` portu `49152` olarak kaydedilir. IPv6 hedefi `[::1]:49152` biçiminde gösterilir. `127.0.0.1` ve `::1` kabul edilir. Bu adreslerde bir servisin dinlemesi gerekir.
 - PiP, iOS'un yönettiği oynatma penceresidir. Sistem veya diğer uygulamalar PiP'yi durdurabilir. Arka planda yürütme ve her oyunun üzerinde sürekli görünme garantisi yoktur. `UIBackgroundModes` içinde yalnızca PiP için `audio` bulunur. Ses oturumu diğer seslerle karışır, sahte sessiz ses oynatılmaz. PiP kapalıyken arka plana geçen Pulse ölçümü durdurur. Uygulama tekrar açıldığında yeni oturum başlatın.
 
 ## Ölçüm yöntemi
@@ -37,7 +39,7 @@ Kronolojik olmayan olaylar ve 1 ms altındaki yinelenen aralıklar yok sayılır
 
 ## Derleme zinciri
 
-Doğrudan bağımlılıklar `idevice =0.1.68`, `plist =1.8.0`, `tokio =1.49.0`, `tokio-rustls =0.26.4`, `rustls =0.23.37`, `ring =0.17.14`. Rustls ve idevice varsayılan TLS özellikleri kapalıdır. Ring'in yerel C ve ARM64 assembly bileşenleri Xcode araç zinciriyle derlenir. OpenSSL, native-tls ve AWS-LC bağımlılık ağacı denetiminde reddedilir.
+Doğrudan bağımlılıklar `idevice =0.1.68`, `plist =1.8.0`, `tokio =1.49.0`. idevice varsayılan TLS özellikleri kapalıdır, `ring` seçilir. Ring'in yerel C ve ARM64 assembly bileşenleri Xcode araç zinciriyle derlenir. OpenSSL, native-tls ve AWS-LC bağımlılık ağacı denetiminde reddedilir.
 
 İlk çalışmada Cargo.lock yoksa oluşturulur. O çalışmanın test ve derlemesi `--locked` ile yürür. **Pulse-Cargo-lock** artifact'ı çözülmüş sürümleri saklar. Çalışmalar arasında geçişli bağımlılıkları da sabitlemek için başarılı çalışmadan çıkan Cargo.lock dosyasını `rust/pulse-dvt-core/` altında sürümleyin.
 
@@ -59,10 +61,10 @@ Xcode projesi, simge kataloğu ve XCFramework CI sırasında üretilir. Paket ç
 
 | Kod | Anlam |
 | --- | --- |
-| E100–106 | Dosya erişimi, boyutu, plist, kimlikler, UDID, sertifikalar, host anahtarı |
+| E100–103, E106 | Dosya erişimi, boyutu, plist, eski lockdown kaydı, anahtar |
 | E200, E201, E203, E204 | Geçersiz IP/port, TCP erişim izni hatası, TCP bağlantı hatası, zaman aşımı |
-| E300–307 | Lockdown zaman aşımı, yanıt biçimi, ret, TLS, sertifika uyuşmazlığı, HostID reddi, kilit, cihaz kimliği |
-| E400, E402–405 | Proxy zaman aşımı, servis başlatma, dinamik port, tünel anlaşması, TCP adaptörü |
+| E300, E301, E305 | Eşleştirme doğrulaması zaman aşımı, yanıt biçimi, kaydın reddi |
+| E400, E402–405 | Tünel zaman aşımı, dinleyici isteği, dinamik port, tünel anlaşması, TCP adaptörü |
 | E410–413 | RSD zaman aşımı, port, RemoteXPC, eksik dtservicehub |
 | E500–506 | Yapılandırma, DVT zaman aşımı, bağlantı, Graphics kanalı, örneklemeyi başlatma, veri zaman aşımı, akış kesintisi |
 | E511–514 | CoreProfile bağlantısı, DTX zarfı, istek reddi, ekran olayı zaman aşımı |
@@ -74,7 +76,7 @@ TCP hatalarında hedef, Rust hata türü ve mevcutsa işletim sisteminin sayısa
 
 ## Cihazda kabul testi
 
-- Türkçe klavyeyle portu değiştirip klavyeyi kapatmadan teste dokunun. `62.078` ve `62078` için aynı hedefi doğrulayın. İzin penceresi açıksa yanıt vermeden bekleyip TCP süresinin bu sırada dolmadığını kontrol edin.
+- Türkçe klavyeyle portu değiştirip klavyeyi kapatmadan teste dokunun. `49.152` ve `49152` için aynı hedefi doğrulayın. İzin penceresi açıksa yanıt vermeden bekleyip TCP süresinin bu sırada dolmadığını kontrol edin.
 
 - Mock açıkken 30 saniye izleyin. Düşük yüzdelikleri, grafik geçişini, PiP başlatma/durdurmayı ve ses karışımını sınayın.
 - Sağlam kayıt varken hatalı dosya seçin. Sağlam kopyanın korunduğunu doğrulayın. Ulaşılamayan port ve reddedilen ağ izninin farklı tanılar verdiğini kontrol edin.
