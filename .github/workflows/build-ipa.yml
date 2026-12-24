@@ -2,13 +2,17 @@ name: Pulse unsigned IPA
 "on":
   push:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label, for example macos-15-intel when arm64 Macs are busy
+        default: macos-latest
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 40
     env:
       IPHONEOS_DEPLOYMENT_TARGET: "17.0"
