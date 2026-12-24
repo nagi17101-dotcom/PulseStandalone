@@ -1,5 +1,6 @@
 use crate::{Result, Shared, dtx::{open, packet, send}, game::Output};
-use idevice::{ReadWrite, dvt::message::AuxValue, installation_proxy::InstallationProxyClient};
+use idevice::{ReadWrite, dvt::message::AuxValue, installation_proxy::InstallationProxyClient,
+    springboardservices::SpringBoardServicesClient};
 use plist::{Dictionary, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Duration, sleep, timeout};
@@ -25,6 +26,31 @@ pub async fn list(client: Option<InstallationProxyClient>, state: &Shared) {
     let mut lines: Vec<_> = found.iter().filter_map(line).collect();
     lines.sort();
     state.lock().unwrap_or_else(|e| e.into_inner()).apps = Some(lines.into_iter().map(|l| l.1).collect());
+}
+
+// One at a time and only on request, so that nothing runs behind a game.
+pub async fn icons(client: Option<SpringBoardServicesClient>, state: &Shared) {
+    let Some(mut client) = client else { return };
+    let mut faults = 0;
+    while faults < 3 {
+        let next = {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.icons.len() < 32 { s.wanted.pop_front() } else { None }
+        };
+        let Some(bundle) = next else {
+            sleep(Duration::from_millis(300)).await;
+            continue;
+        };
+        match timeout(Duration::from_secs(5), client.get_icon_pngdata(bundle.clone())).await {
+            Ok(Ok(png)) => {
+                faults = 0;
+                state.lock().unwrap_or_else(|e| e.into_inner()).icons.push_back((bundle, png));
+            }
+            // A late answer would be taken for the next app's icon.
+            Err(_) => return,
+            Ok(Err(_)) => faults += 1,
+        }
+    }
 }
 
 fn arguments(bundle: String, mode: i32) -> Vec<AuxValue> {
@@ -107,6 +133,35 @@ mod tests {
         app.insert("CFBundleDisplayName".into(), "Oyun".into());
         app.insert("LSApplicationCategoryType".into(), "public.app-category.racing-games".into());
         assert_eq!(line(&Value::Dictionary(app)).unwrap().1, "com.x.y\tOyun\t1\n");
+    }
+
+    #[tokio::test]
+    async fn icons_answer_requests() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let state = Shared::default();
+        state.lock().unwrap().wanted = ["bad".to_owned(), "com.x.y".to_owned()].into();
+        let (near, mut far) = tokio::io::duplex(65536);
+        let phone = async {
+            for name in ["bad", "com.x.y"] {
+                let size = far.read_u32().await.unwrap() as usize;
+                let mut body = vec![0; size];
+                far.read_exact(&mut body).await.unwrap();
+                assert!(body.windows(name.len()).any(|w| w == name.as_bytes()));
+                let mut answer = Dictionary::new();
+                if name != "bad" { answer.insert("pngData".into(), Value::Data(vec![1, 2, 3])); }
+                let mut out = Vec::new();
+                Value::Dictionary(answer).to_writer_xml(&mut out).unwrap();
+                far.write_u32(out.len() as u32).await.unwrap();
+                far.write_all(&out).await.unwrap();
+            }
+            while state.lock().unwrap().icons.is_empty() { sleep(Duration::from_millis(5)).await; }
+        };
+        let client = SpringBoardServicesClient::new(idevice::Idevice::new(Box::new(near), ""));
+        tokio::select! {
+            _ = icons(Some(client), &state) => panic!(),
+            result = timeout(Duration::from_secs(5), phone) => result.unwrap(),
+        }
+        assert_eq!(state.lock().unwrap().icons, [("com.x.y".to_owned(), vec![1, 2, 3])]);
     }
 
     #[tokio::test]

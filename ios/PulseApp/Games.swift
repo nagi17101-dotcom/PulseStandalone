@@ -57,9 +57,14 @@ struct Games: View {
                 ForEach(apps) { app in
                     Button { open(app) } label: {
                         HStack(spacing: 12) {
-                            Text(app.name.prefix(1).uppercased()).font(.headline).foregroundStyle(Color.pulse)
-                                .frame(width: 38, height: 38)
-                                .background(Color.pulse.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                            if let icon = model.icons[app.id] {
+                                Image(uiImage: icon).resizable().frame(width: 38, height: 38)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            } else {
+                                Text(app.name.prefix(1).uppercased()).font(.headline).foregroundStyle(Color.pulse)
+                                    .frame(width: 38, height: 38)
+                                    .background(Color.pulse.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                            }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(app.name).foregroundStyle(.white)
                                 Text(app.id).font(.caption2).foregroundStyle(.secondary).lineLimit(1)

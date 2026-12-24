@@ -5,6 +5,7 @@ use idevice::{
     dvt::{graphics::GraphicsClient, remote_server::RemoteServerClient},
     heartbeat::HeartbeatClient,
     installation_proxy::InstallationProxyClient,
+    springboardservices::SpringBoardServicesClient,
     remote_pairing::{RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native},
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
@@ -270,10 +271,11 @@ pub async fn run(state: &Shared, mut record: RpPairingFile, addr: SocketAddr,
     let gauges = timeout(Duration::from_secs(5), adapter.connect(dvt_port)).await.ok().and_then(|r| r.ok());
     let control = timeout(Duration::from_secs(5), adapter.connect(dvt_port)).await.ok().and_then(|r| r.ok());
     let installed = optional::<InstallationProxyClient>(&mut adapter, &mut rsd).await;
+    let home = optional::<SpringBoardServicesClient>(&mut adapter, &mut rsd).await;
     update(state, |s| s.stage = 6);
     let monitoring = monitor(state, &mut adapter, &mut rsd, dvt_port, archive, scale);
     let side = async { tokio::join!(battery(state, relay), heartbeat(pulse), load::follow(gauges, state),
-        apps::list(installed, state), apps::launcher(control, state)) };
+        apps::list(installed, state), apps::launcher(control, state), apps::icons(home, state)) };
     tokio::pin!(monitoring);
     tokio::select! {
         result = &mut monitoring => result,

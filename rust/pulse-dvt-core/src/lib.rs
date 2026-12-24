@@ -125,6 +125,9 @@ struct State {
     frames: VecDeque<f64>,
     tcp_error: Option<String>,
     apps: Option<String>,
+    // Bundles that still need an icon, and icons that wait for the app.
+    wanted: VecDeque<String>,
+    icons: VecDeque<(String, Vec<u8>)>,
     request: Option<(String, i32)>,
     // 0 none, 1 waiting, 2 started, -1 failed.
     launch: i32,
@@ -275,6 +278,33 @@ pub unsafe extern "C" fn pulse_app_name(buffer: *mut c_char, capacity: usize) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pulse_apps(buffer: *mut c_char, capacity: usize) {
     unsafe { copy_text(buffer, capacity, |s| s.apps.as_deref()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_want_icons(bundles: *const c_char) {
+    let Ok(bundles) = (unsafe { string(bundles) }) else { return };
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = guard.as_ref() else { return };
+    let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.wanted = bundles.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_icon(name: *mut c_char, length: usize, buffer: *mut u8, capacity: usize) -> usize {
+    if name.is_null() || buffer.is_null() { return 0; }
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = guard.as_ref() else { return 0 };
+    let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
+    while let Some((bundle, png)) = state.icons.pop_front() {
+        if png.len() > capacity || bundle.len() >= length { continue; }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bundle.as_ptr(), name.cast(), bundle.len());
+            *name.add(bundle.len()) = 0;
+            std::ptr::copy_nonoverlapping(png.as_ptr(), buffer, png.len());
+        }
+        return png.len();
+    }
+    0
 }
 
 #[unsafe(no_mangle)]

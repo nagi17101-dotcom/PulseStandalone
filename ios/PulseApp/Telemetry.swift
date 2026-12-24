@@ -17,6 +17,12 @@ final class Telemetry: ObservableObject {
     @Published private(set) var appName = ""
     @Published private(set) var apps = [InstalledApp]()
     @Published private(set) var launching: String?
+    /// Home Screen icons by bundle, kept in the caches folder.
+    @Published private(set) var icons = [String: UIImage]()
+    private var missingIcons = 0
+    private lazy var iconBytes = [UInt8](repeating: 0, count: 1_048_576)
+    /// The app list was read from this connection.
+    private var listed = false
     @Published private(set) var launchIssue = ""
     /// pulse_game_status of the last opened game.
     @Published private(set) var game: Int32 = 0
@@ -217,7 +223,41 @@ final class Telemetry: ObservableObject {
             guard part.count == 3, part[0] != own else { return nil }
             return InstalledApp(id: part[0], name: part[1], game: part[2] == "1")
         }
-        if !list.isEmpty { apps = list }
+        guard !list.isEmpty else { return }
+        apps = list
+        listed = true
+        try? FileManager.default.createDirectory(at: Self.iconFolder, withIntermediateDirectories: true)
+        var missing = [String]()
+        for app in list {
+            let file = Self.iconFile(app.id)
+            if icons[app.id] == nil, let data = try? Data(contentsOf: file) { icons[app.id] = Self.icon(data) }
+            // Ask again after a week, because an update can change the icon.
+            let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if icons[app.id] == nil || (date ?? .distantPast).timeIntervalSinceNow < -604_800 { missing.append(app.id) }
+        }
+        missingIcons = missing.count
+        if !missing.isEmpty { pulse_want_icons(missing.joined(separator: "\n")) }
+    }
+
+    private static let iconFolder = URL.cachesDirectory.appending(path: "icons")
+    private static func iconFile(_ id: String) -> URL { iconFolder.appending(path: id + ".png") }
+    private static func icon(_ data: Data) -> UIImage? {
+        UIImage(data: data)?.preparingThumbnail(of: CGSize(width: 114, height: 114))
+    }
+
+    private func readIcons() {
+        var name = [CChar](repeating: 0, count: 512)
+        var found = [String: UIImage]()
+        for _ in 0..<16 {
+            let size = Int(pulse_icon(&name, 512, &iconBytes, 1_048_576))
+            guard size > 0 else { break }
+            missingIcons -= 1
+            let id = String(cString: name), data = Data(iconBytes[..<size])
+            guard let image = Self.icon(data) else { continue }
+            found[id] = image
+            try? data.write(to: Self.iconFile(id))
+        }
+        if !found.isEmpty { icons.merge(found) { $1 } }
     }
 
     func removeRecord() {
@@ -412,6 +452,8 @@ final class Telemetry: ObservableObject {
     }
 
     private func beginPolling() {
+        listed = false
+        missingIcons = 0
         schedule()
         poll()
     }
@@ -465,7 +507,8 @@ final class Telemetry: ObservableObject {
         }
         // Publishing redraws every screen, so skip it while nobody sees them.
         guard foreground else { return }
-        if tab == 3 && apps.isEmpty && !mock { readApps() }
+        if tab == 3 && !listed && !mock { readApps() }
+        if tab == 3 && missingIcons > 0 && !mock { readIcons() }
         if !frames.isEmpty && value.source != 2 { recent = Array((recent + frames).suffix(600)) }
         localReadings()
         let state = pulse_game_status()

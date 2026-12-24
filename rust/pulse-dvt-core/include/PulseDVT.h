@@ -39,6 +39,10 @@ size_t pulse_frames(double *buffer, size_t capacity);
 void pulse_single_frames(bool enabled);
 // One user app per line: bundle, name and 1 for games, separated by tabs. Empty until listed.
 void pulse_apps(char *buffer, size_t capacity);
+// Ask for the Home Screen icons of these bundles, one per line. Replaces earlier wishes.
+void pulse_want_icons(const char *bundles);
+// Take one received PNG and its bundle. Returns its size, 0 when none waits.
+size_t pulse_icon(char *bundle, size_t length, uint8_t *buffer, size_t capacity);
 // Open an app. 0 brings it to the front. 1 restarts it with an invisible Metal HUD that
 // writes the game's own frame times. 2 also mirrors its system log to that output.
 void pulse_launch(const char *bundle, int32_t mode);
