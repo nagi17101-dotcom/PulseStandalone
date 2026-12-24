@@ -11,6 +11,7 @@ struct Point: Identifiable {
 @MainActor
 final class Telemetry: ObservableObject {
     let hud = PictureInPicture()
+    let recorder = Recorder()
     @Published var tab = 1
     @Published private(set) var appName = ""
     @Published var address = UserDefaults.standard.string(forKey: "address") ?? "10.7.0.1"
@@ -64,7 +65,10 @@ final class Telemetry: ObservableObject {
 
     func setForeground(_ value: Bool) {
         foreground = value
-        if !value && !hud.presenting { stop() }
+        if !value && !hud.presenting {
+            recorder.finish("PiP kapalıyken arka plana alındı")
+            stop()
+        }
         if value { localReadings() }
     }
 
@@ -171,6 +175,7 @@ final class Telemetry: ObservableObject {
     }
 
     func stop() {
+        recorder.finish("Tamamlandı")
         endBrowse()
         retry?.cancel()
         retry = nil
@@ -191,6 +196,7 @@ final class Telemetry: ObservableObject {
     }
 
     func fail(_ code: Int32, _ reason: String = "") {
+        recorder.finish("Bağlantı kesildi · E\(code)")
         let failedAt = stage
         let denied = networkDenied && failedAt == 2
         stop()
@@ -379,8 +385,13 @@ final class Telemetry: ObservableObject {
             if history.count > 90 { history.removeFirst() }
         }
         sample = value
+        // Always collect them, so that a new recording starts without old frames.
+        var frames = [Double](repeating: 0, count: 4096)
+        let received = Int(pulse_frames(&frames, 4096))
+        frames.removeLast(4096 - received)
+        if value.source > 0 { recorder.add(value, app: appName, frames: frames) }
         if (tab == 0 && foreground) || hud.presenting {
-            hud.render(value, thermal: thermal, app: appName)
+            hud.render(value, recording: recorder.elapsed)
         }
     }
 }
@@ -393,7 +404,20 @@ extension PulseSnapshot {
         return (system_w.isFinite ? system_w : watts).reading(1) + " W"
     }
 
+    /// Share of the cluster's estimated power, by load.
+    func coreWatts(_ index: Int) -> Double {
+        let loads = coreLoads
+        guard loads.count == 6, index < 6 else { return .nan }
+        let sum = (index < 4 ? loads[0..<4] : loads[4..<6]).reduce(0, +)
+        return sum > 0 ? (index < 4 ? e_w : p_w) * loads[index] / sum : .nan
+    }
+
     var coreLoads: [Double] {
         Array([core0, core1, core2, core3, core4, core5, core6, core7].prefix(Int(max(0, min(8, cores)))))
     }
+}
+
+/// A19 Pro lists its four efficiency cores first. Same names as the PC version.
+func coreName(_ index: Int, of count: Int) -> String {
+    count == 6 ? (index < 4 ? "E" : "P") + String(index) : "C" + String(index)
 }

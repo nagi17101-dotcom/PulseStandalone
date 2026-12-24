@@ -1,4 +1,4 @@
-use crate::{Result, Shared, metrics::Frames, update};
+use crate::{hand_over, Result, Shared, metrics::Frames, update};
 use idevice::{ReadWrite, dvt::message::{Aux, AuxValue, Message, MessageHeader, PayloadHeader}};
 use plist::Value;
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, time::{Duration, Instant, timeout}};
@@ -109,6 +109,7 @@ pub async fn trace(mut io: impl ReadWrite, state: &Shared, archive: Vec<u8>, sca
                 s.source = 1;
                 frames.apply(s);
             });
+            hand_over(state, &mut frames.fresh);
             last = Instant::now();
         }
         timeout(Duration::from_secs(10), batch(&mut io, &mut frames, scale))

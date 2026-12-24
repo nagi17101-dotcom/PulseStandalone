@@ -7,6 +7,7 @@ mod transport;
 
 use idevice::remote_pairing::RpPairingFile;
 use std::{
+    collections::VecDeque,
     ffi::{CStr, c_char},
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -35,6 +36,14 @@ pub struct PulseSnapshot {
     live_w: f64,
     live_error: f64,
     system_w: f64,
+    e_mhz: f64,
+    p_mhz: f64,
+    gpu_mhz: f64,
+    e_w: f64,
+    p_w: f64,
+    gpu_w: f64,
+    cpu_c: f64,
+    gpu_c: f64,
     core0: f64,
     core1: f64,
     core2: f64,
@@ -64,6 +73,8 @@ impl Default for PulseSnapshot {
             battery_c: f64::NAN, cpu: f64::NAN, app_cpu: f64::NAN, app_ram: f64::NAN,
             gpu: f64::NAN, renderer: f64::NAN, tiler: f64::NAN,
             live_w: f64::NAN, live_error: f64::NAN, system_w: f64::NAN,
+            e_mhz: f64::NAN, p_mhz: f64::NAN, gpu_mhz: f64::NAN, e_w: f64::NAN,
+            p_w: f64::NAN, gpu_w: f64::NAN, cpu_c: f64::NAN, gpu_c: f64::NAN,
             core0: f64::NAN, core1: f64::NAN, core2: f64::NAN, core3: f64::NAN,
             core4: f64::NAN, core5: f64::NAN, core6: f64::NAN, core7: f64::NAN,
             ticks: 0, readings: 0, load: 0, cores: 0,
@@ -83,7 +94,13 @@ impl PulseSnapshot {
         }
     }
 
+    fn clear_details(&mut self) {
+        for slot in [&mut self.e_mhz, &mut self.p_mhz, &mut self.gpu_mhz, &mut self.e_w,
+                     &mut self.p_w, &mut self.gpu_w, &mut self.cpu_c, &mut self.gpu_c] { *slot = f64::NAN; }
+    }
+
     fn clear_power(&mut self) {
+        self.clear_details();
         for slot in [&mut self.watts, &mut self.amps, &mut self.volts, &mut self.battery_c,
                      &mut self.live_w, &mut self.live_error, &mut self.system_w] { *slot = f64::NAN; }
     }
@@ -101,6 +118,7 @@ struct State {
     sample: PulseSnapshot,
     app: Option<String>,
     updated: Option<Instant>,
+    frames: VecDeque<f64>,
     tcp_error: Option<String>,
 }
 type Shared = Arc<Mutex<State>>;
@@ -111,6 +129,14 @@ fn update(state: &Shared, f: impl FnOnce(&mut PulseSnapshot)) {
     let seq = s.sample.sequence;
     f(&mut s.sample);
     if seq != s.sample.sequence { s.updated = Some(Instant::now()); }
+}
+
+// Single frame times wait here until the app collects them for a recording.
+fn hand_over(state: &Shared, fresh: &mut Vec<f64>) {
+    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+    s.frames.extend(fresh.drain(..));
+    let excess = s.frames.len().saturating_sub(4096);
+    s.frames.drain(..excess);
 }
 
 struct Session {
@@ -227,6 +253,19 @@ pub unsafe extern "C" fn pulse_app_name(buffer: *mut c_char, capacity: usize) {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_frames(buffer: *mut f64, capacity: usize) -> usize {
+    if buffer.is_null() { return 0; }
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = guard.as_ref() else { return 0 };
+    let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
+    let n = state.frames.len().min(capacity);
+    for (i, ms) in state.frames.drain(..n).enumerate() {
+        unsafe { *buffer.add(i) = ms; }
+    }
+    n
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn pulse_snapshot() -> PulseSnapshot {
     let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = guard.as_ref() else { return PulseSnapshot::default() };
@@ -266,8 +305,18 @@ mod tests {
     }
 
     #[test]
+    fn waiting_frames_stay_bounded() {
+        let state = super::Shared::default();
+        let mut fresh: Vec<f64> = (0..5000).map(f64::from).collect();
+        super::hand_over(&state, &mut fresh);
+        let s = state.lock().unwrap();
+        assert!(fresh.is_empty());
+        assert_eq!((s.frames.len(), s.frames[0]), (4096, 904.0));
+    }
+
+    #[test]
     fn abi() {
-        assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 264);
+        assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 328);
         assert!(super::pulse_snapshot().fps.is_nan());
     }
 }

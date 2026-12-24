@@ -3,6 +3,7 @@ import SwiftUI
 struct Dashboard: View {
     @ObservedObject var model: Telemetry
     @ObservedObject var hud: PictureInPicture
+    @ObservedObject var recorder: Recorder
     @State private var showMS = false
     private var s: PulseSnapshot { model.sample }
     private var accent: Color { model.mock ? .orange : .pulse }
@@ -61,14 +62,38 @@ struct Dashboard: View {
                 }.card()
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Label("Mini HUD", systemImage: "pip").font(.headline)
+                        Label("PiP HUD", systemImage: "pip").font(.headline)
                         Spacer()
                         Button(hud.presenting ? "PiP kapat" : "PiP aç") { hud.toggle() }
                             .buttonStyle(.borderedProminent)
                             .disabled(!hud.supported || (!hud.presenting && !s.fps.isFinite))
                     }
-                    Preview(hud: hud).aspectRatio(2, contentMode: .fit)
+                    Preview(hud: hud).aspectRatio(hud.aspect, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
+                    HStack {
+                        Picker("Görünüm", selection: $hud.cores) {
+                            Text("Genel").tag(false)
+                            Text("Çekirdekler").tag(true)
+                        }.pickerStyle(.segmented)
+                        Toggle("Detaylı", isOn: $hud.details).toggleStyle(.button).font(.subheadline)
+                    }
+                    Divider()
+                    HStack {
+                        if let elapsed = recorder.elapsed {
+                            Label(clock(elapsed), systemImage: "record.circle").foregroundStyle(.red).bold()
+                            Spacer()
+                            Button("Kaydı bitir") {
+                                recorder.finish("Tamamlandı")
+                                model.tab = 2
+                            }.buttonStyle(.borderedProminent).tint(.red)
+                        } else {
+                            Text("Kaydı başlat, PiP’i aç, oyuna gir.").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Kaydı başlat") { recorder.start() }
+                                .buttonStyle(.bordered).disabled(!model.running || s.source == 0)
+                        }
+                    }
+                    if !recorder.issue.isEmpty { Text(recorder.issue).font(.footnote).foregroundStyle(.orange) }
                     if !hud.issue.isEmpty {
                         Text(hud.issue).font(.footnote).foregroundStyle(.orange)
                     }
@@ -82,6 +107,18 @@ struct Dashboard: View {
                         metric("TILER", percent(s.tiler))
                     }
                     if !s.coreLoads.isEmpty { CoreBars(loads: s.coreLoads, tint: accent) }
+                    HStack {
+                        metric("≈ E / P GHz", (s.e_mhz / 1000).reading(1) + " / " + (s.p_mhz / 1000).reading(1))
+                        metric("≈ CPU", s.e_w.isFinite ? (s.e_w + s.p_w).reading(1) + " W" : "—")
+                        metric("≈ CPU ISI", s.cpu_c.reading() + " °C")
+                    }
+                    HStack {
+                        metric("≈ GPU MHz", s.gpu_mhz.reading())
+                        metric("≈ GPU", s.gpu_w.reading(1) + " W")
+                        metric("≈ GPU ISI", s.gpu_c.reading() + " °C")
+                    }
+                    Text("≈ işaretliler model tahminidir. Isılar kalibre edilmemiştir.")
+                        .font(.caption).foregroundStyle(.secondary)
                     if s.load == -1 {
                         Text("CPU ve GPU yükü alınamadı.").font(.caption).foregroundStyle(.orange)
                     }
@@ -139,7 +176,7 @@ struct Dashboard: View {
     }
 }
 
-private extension View {
+extension View {
     func card() -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(16).background(Color.panel, in: RoundedRectangle(cornerRadius: 20))
@@ -150,11 +187,6 @@ private struct CoreBars: View {
     let loads: [Double]
     let tint: Color
 
-    // A19 Pro lists its four efficiency cores first.
-    private func name(_ index: Int) -> String {
-        loads.count == 6 ? (index < 4 ? "E\(index + 1)" : "P\(index - 3)") : "\(index + 1)"
-    }
-
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
             ForEach(loads.indices, id: \.self) { index in
@@ -164,7 +196,7 @@ private struct CoreBars: View {
                         RoundedRectangle(cornerRadius: 5).fill(.white.opacity(0.08))
                         RoundedRectangle(cornerRadius: 5).fill(tint).frame(height: 54 * load / 100)
                     }.frame(height: 54)
-                    Text(name(index)).font(.caption2.bold()).foregroundStyle(.secondary)
+                    Text(coreName(index, of: loads.count)).font(.caption2.bold()).foregroundStyle(.secondary)
                     Text(loads[index].reading()).font(.caption2)
                 }.frame(maxWidth: .infinity)
             }

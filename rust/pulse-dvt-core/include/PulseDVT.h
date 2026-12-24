@@ -12,6 +12,8 @@ typedef struct {
     double battery_c, cpu, app_cpu, app_ram, gpu, renderer, tiler;
     // live_w estimates system_w between its readings, about 20 s apart.
     double live_w, live_error, system_w;
+    // Estimated clocks (MHz), power (W) and temperatures. None of these has a sensor.
+    double e_mhz, p_mhz, gpu_mhz, e_w, p_w, gpu_w, cpu_c, gpu_c;
     double core0, core1, core2, core3, core4, core5, core6, core7;
     uint64_t sequence, ticks, readings;
     int32_t stage, error, detail, source, power, warning, load, cores;
@@ -28,6 +30,8 @@ PulseSnapshot pulse_snapshot(void);
 void pulse_tcp_error(char *buffer, size_t capacity);
 // UTF-8 name of the busiest app, or empty.
 void pulse_app_name(char *buffer, size_t capacity);
+// Move the frame times (ms) that arrived since the last call. Returns their number.
+size_t pulse_frames(double *buffer, size_t capacity);
 void pulse_stop(void);
 #ifdef __cplusplus
 }

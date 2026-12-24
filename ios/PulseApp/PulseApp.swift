@@ -8,8 +8,10 @@ struct PulseApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $model.tab) {
-                Dashboard(model: model, hud: model.hud)
+                Dashboard(model: model, hud: model.hud, recorder: model.recorder)
                     .tabItem { Label("Canlı", systemImage: "waveform.path.ecg") }.tag(0)
+                Reports(recorder: model.recorder)
+                    .tabItem { Label("Raporlar", systemImage: "chart.xyaxis.line") }.tag(2)
                 Setup(model: model)
                     .tabItem { Label("Kurulum", systemImage: "slider.horizontal.3") }.tag(1)
             }

@@ -34,7 +34,7 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 | Güç | Diagnostics Relay üzerinden IOPMPowerSource, yoksa AppleSmartBattery. `SystemLoad` telefonun toplam gücüdür. Mutlak V × A pil uçlarındaki anlık güçtür. İşleme özgü güç değildir. Eksik veriler çizgiyle gösterilir. |
 | CPU, GPU, RAM | Instruments sysmontap ve Graphics kanalları, saniyede bir. Uygulama satırı o anda işlemciyi en çok kullanan uygulamadır. |
 | Pil ve termal durum | UIDevice ve ProcessInfo. Mock sırasında da gerçektir. |
-| PiP | 640 × 256 BGRA havuzu, 3 Hz, en fazla beş tampon. CPU ve GPU maliyeti gerçek cihazda profillenmelidir. |
+| PiP | 1440 × 360 (Genel), 468 veya 612 (Çekirdekler) BGRA havuzu, 3 Hz, en fazla beş tampon. CPU ve GPU maliyeti gerçek cihazda profillenmelidir. |
 
 Kronolojik olmayan olaylar ve 1 ms altındaki yinelenen aralıklar yok sayılır. Üç saniyeyi aşan kopuklukta pencere sıfırlanır. Son güncelleme üç saniyeden eskiyse FPS gizlenir. DVT protokolleri iOS sürümlerine göre değişebilir.
 
@@ -50,7 +50,7 @@ Doğrudan bağımlılıklar `idevice =0.1.68`, `plist =1.8.0`, `tokio =1.49.0`. 
 | `project.yml` | Tek iPhone hedefi, statik XCFramework ve C başlığı arama yolu |
 | `rust/pulse-dvt-core/src/lib.rs` | C ABI, iptal edilebilir oturum ve anlık durum |
 | `pairing.rs`, `transport.rs`, `dtx.rs`, `metrics.rs` | Eşleştirme, servisler, DTX çerçeveleri ve ölçümler |
-| `rust/pulse-dvt-core/include/PulseDVT.h` | Yedi işlev, sabit genişlikli 264 baytlık PulseSnapshot |
+| `rust/pulse-dvt-core/include/PulseDVT.h` | Sekiz işlev, sabit genişlikli 328 baytlık PulseSnapshot |
 | `ios/PulseApp/` | SwiftUI, içe aktarma, tanılama, PiP, bridging header ve plist dosyaları |
 | `scripts/build-core.sh` | Cargo testleri, iOS ARM64, sembol ve başlık doğrulama |
 | `scripts/verify.py sources` | Plist ve FFI sözleşmesi ile uygulama simgesi üretimi |
@@ -72,6 +72,10 @@ Xcode projesi, simge kataloğu ve XCFramework CI sırasında üretilir. Paket ç
 | E900–901 | Rust iş parçacığı veya yakalanan çalışma zamanı hatası |
 
 `source` değerleri sırasıyla 0 kapalı, 1 ham DVT, 2 toplu Graphics, 3 Mock. `power` değerleri −1 erişilemiyor, 0 bekleniyor, 1 pilde, 2 Mock, 3 şarjda. `load` değerleri −1 erişilemiyor, 0 bekleniyor, 1 gerçek.
+
+Kayıtlar `Documents/Sessions` içinde tutulur. `.json` özet, `.rows` satır başına bir saniyedir. Dışa aktarılan JSON, PC sürümünün seans karşılaştırmasında da açılır. Rapor hesabı `scripts/ReportTests.swift` ile PC sürümünün sayılarına karşı sınanır.
+
+Frekans, CPU/GPU gücü ve CPU/GPU sıcaklığı için sensör yoktur. `e_mhz` ile `gpu_c` arasındaki alanlar model tahminidir.
 
 `live_w` bir ölçüm değildir. Sensör yaklaşık 20 saniyede bir yenilenir. Aradaki saniyeler çekirdek, GPU ve tiler yükünden, A19 Pro frekans ve voltaj tablosuyla tahmin edilir ve her yeni `SystemLoad` ölçümünde düzeltilir. Arayüzde `≈` ile gösterilir. `live_error` son sekiz ölçümdeki ortalama sapmadır. Tahmin yalnızca altı çekirdekli yongada ve pildeyken çalışır.
 

@@ -1,4 +1,4 @@
-use super::{PulseSnapshot, Result, Shared, update};
+use super::{PulseSnapshot, Result, Shared, hand_over, power, update};
 use std::{collections::VecDeque, time::{Duration, Instant}};
 
 #[derive(Default)]
@@ -6,6 +6,7 @@ pub struct Frames {
     last: Option<u64>,
     samples: VecDeque<f64>,
     total: f64,
+    pub fresh: Vec<f64>,
 }
 
 impl Frames {
@@ -36,6 +37,7 @@ impl Frames {
 
     fn push(&mut self, ms: f64) {
         self.samples.push_back(ms);
+        self.fresh.push(ms);
         self.total += ms;
         while self.total > 10_000.0 && self.samples.len() > 1 {
             self.total -= self.samples.pop_front().unwrap();
@@ -75,6 +77,7 @@ pub async fn simulate(state: &Shared) -> Result<()> {
     let mut clock = tokio::time::interval(Duration::from_millis(333));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut index = 0u64;
+    let mut heat = power::Heat::default();
     let mut elapsed: f64 = 0.0;
     loop {
         clock.tick().await;
@@ -111,9 +114,12 @@ pub async fn simulate(state: &Shared) -> Result<()> {
             s.live_w = s.watts;
             s.live_error = 0.4;
             s.system_w = 4.9;
+            let load = power::features(s);
+            power::details(s, load, &mut heat, 0.333);
             s.readings = (t / 20.0) as u64 + 1;
             frames.apply(s);
         });
+        hand_over(state, &mut frames.fresh);
     }
 }
 

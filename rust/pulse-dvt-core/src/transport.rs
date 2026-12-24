@@ -1,4 +1,4 @@
-use crate::{Result, Shared, dtx, load, power::{Live, features}, update};
+use crate::{Result, Shared, dtx, load, power::{Heat, Live, details, features}, update};
 use idevice::{
     IdeviceError, ReadWrite, RsdService,
     diagnostics_relay::DiagnosticsRelayClient,
@@ -10,6 +10,7 @@ use idevice::{
 };
 use plist::Dictionary;
 use std::{future::Future, io, net::{IpAddr, SocketAddr}};
+use std::time::Instant;
 use tokio::{net::TcpStream, time::{Duration, sleep, timeout}};
 
 type Socket = Box<dyn ReadWrite>;
@@ -128,6 +129,8 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
     let mut class = 0;
     let mut live = Live::new();
     let mut heat = None;
+    let mut chip = Heat::default();
+    let mut last = Instant::now();
     let mut turn = 0u32;
     loop {
         let info = registry(&mut relay, classes[class]).await;
@@ -163,10 +166,13 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
             s.system_w = system.unwrap_or(f64::NAN);
             s.power = if external { 3 } else { 1 };
             // On a charger the battery current says nothing about the phone's use.
+            let load = features(s);
             s.live_w = if external { f64::NAN } else {
-                live.step(features(s), system.unwrap_or(s.watts)).unwrap_or(f64::NAN)
+                live.step(load, system.unwrap_or(s.watts)).unwrap_or(f64::NAN)
             };
             s.live_error = live.error();
+            details(s, load, &mut chip, last.elapsed().as_secs_f64());
+            last = Instant::now();
         });
         sleep(Duration::from_secs(1)).await;
     }

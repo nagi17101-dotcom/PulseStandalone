@@ -21,8 +21,13 @@ final class PictureInPicture: NSObject, ObservableObject,
     private var pool: CVPixelBufferPool?
     private var format: CMVideoFormatDescription?
     private var paused = false
-    private let width = 640
-    private let height = 320
+    // The two layouts of the PC version: a strip and six cores. Drawn at double size.
+    @Published var cores = UserDefaults.standard.bool(forKey: "hudCores") { didSet { layoutChanged("hudCores", cores) } }
+    @Published var details = UserDefaults.standard.bool(forKey: "hudDetails") { didSet { layoutChanged("hudDetails", details) } }
+    private let width = 1440
+    private var height: Int { cores ? (details ? 612 : 468) : 360 }
+    var aspect: CGFloat { CGFloat(width) / CGFloat(height) }
+    private var last: (PulseSnapshot, Double?)?
     private let color = CGColorSpaceCreateDeviceRGB()
     private var activeAudio = false
     private var attempt = 0
@@ -35,16 +40,8 @@ final class PictureInPicture: NSObject, ObservableObject,
         super.init()
         view.backgroundColor = .black
         view.display.videoGravity = .resizeAspect
-        let attributes: [String: Any] = [
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height,
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferCGImageCompatibilityKey as String: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()
-        ]
-        guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess
-        else { issue = "Video tamponu oluşturulamadı."; return }
+        makePool()
+        guard pool != nil else { return }
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
             issue = "Bu cihaz PiP desteklemiyor."
             return
@@ -56,6 +53,27 @@ final class PictureInPicture: NSObject, ObservableObject,
         pip.requiresLinearPlayback = true
         pip.canStartPictureInPictureAutomaticallyFromInline = false
         controller = pip
+    }
+
+    private func layoutChanged(_ key: String, _ value: Bool) {
+        UserDefaults.standard.set(value, forKey: key)
+        makePool()
+        if let last { render(last.0, recording: last.1) }
+    }
+
+    private func makePool() {
+        pool = nil
+        format = nil
+        let attributes: [String: Any] = [
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()
+        ]
+        guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess
+        else { issue = "Video tamponu oluşturulamadı."; return }
     }
 
     func toggle() {
@@ -105,7 +123,8 @@ final class PictureInPicture: NSObject, ObservableObject,
         }
     }
 
-    func render(_ sample: PulseSnapshot, thermal: String, app: String) {
+    func render(_ sample: PulseSnapshot, recording: Double?) {
+        last = (sample, recording)
         guard !paused, let pool else { return }
         let renderer = view.display.sampleBufferRenderer
         if renderer.status == .failed { renderer.flush() }
@@ -113,7 +132,7 @@ final class PictureInPicture: NSObject, ObservableObject,
         var buffer: CVPixelBuffer?
         let cap = [kCVPixelBufferPoolAllocationThresholdKey as String: 5] as CFDictionary
         guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, cap, &buffer) == kCVReturnSuccess,
-              let buffer, draw(buffer, sample, thermal, app) else { return }
+              let buffer, draw(buffer, sample, recording) else { return }
         if format == nil {
             guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
                 imageBuffer: buffer, formatDescriptionOut: &format) == noErr else { return }
@@ -133,42 +152,107 @@ final class PictureInPicture: NSObject, ObservableObject,
         renderer.enqueue(frame)
     }
 
-    private func draw(_ buffer: CVPixelBuffer, _ s: PulseSnapshot, _ thermal: String, _ app: String) -> Bool {
+    private static let time: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "HH:mm:ss"
+        return format
+    }()
+
+    private static func tone(_ hex: Int) -> UIColor {
+        UIColor(red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+
+    /// Text centred on y. anchor 0 starts at x, 0.5 centres on it and 1 ends there.
+    private func write(_ text: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat, _ color: Int,
+                       _ weight: UIFont.Weight = .bold, anchor: CGFloat = 0.5, room: CGFloat = 138) {
+        func attributes(_ size: CGFloat) -> [NSAttributedString.Key: Any] {
+            [.font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight), .foregroundColor: Self.tone(color)]
+        }
+        let string = text as NSString
+        let width = string.size(withAttributes: attributes(size)).width
+        let look = attributes(width > room ? size * room / width : size)
+        let box = string.size(withAttributes: look)
+        string.draw(at: CGPoint(x: x - box.width * anchor, y: y - box.height / 2), withAttributes: look)
+    }
+
+    private func draw(_ buffer: CVPixelBuffer, _ s: PulseSnapshot, _ recording: Double?) -> Bool {
         guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return false }
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let flags = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
             bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
             space: color, bitmapInfo: flags) else { return false }
-        ctx.setFillColor(UIColor(red: 0.035, green: 0.055, blue: 0.08, alpha: 1).cgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+        // Work in the PC version's units, 720 wide with y pointing down.
         ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: 1, y: -1)
+        ctx.scaleBy(x: 2, y: -2)
         UIGraphicsPushContext(ctx)
         defer { UIGraphicsPopContext() }
-        let accent: UIColor = s.source == 3 ? .systemOrange : .systemMint
-        func label(_ text: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat, _ color: UIColor) {
-            (text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: .bold),
-                .foregroundColor: color
-            ])
+        func fill(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: Int) {
+            ctx.setFillColor(Self.tone(color).cgColor)
+            ctx.fill(CGRect(x: x, y: y, width: w, height: h))
         }
-        label(s.source == 3 ? "MOCK  /  FPS" : s.source == 2 ? "ORT. FPS" : "FPS", 36, 23, 28, accent)
-        label(s.fps.reading(), 30, 55, 112, accent)
-        label("%1 LOW", 340, 29, 28, .lightGray)
-        label(s.low1.reading(), 340, 63, 80, .white)
-        func gauge(_ name: String, _ value: String, _ x: CGFloat, _ tint: UIColor = .white) {
-            label(name, x, 184, 22, .lightGray)
-            label(value, x, 208, 42, tint)
-        }
-        gauge("GÜÇ", s.powerText, 36, accent)
-        gauge("CPU", s.cpu.isFinite ? "%" + s.cpu.reading() : "—", 232)
-        gauge("GPU", s.gpu.isFinite ? "%" + s.gpu.reading() : "—", 366)
-        gauge("PİL", s.battery_c.isFinite ? s.battery_c.reading(1) + "°" : "—", 500)
-        let memory = s.app_ram.isFinite ? "  ·  " + s.app_ram.reading() + " MB" : ""
-        let name = app.count > 18 ? String(app.prefix(17)) + "…" : app
-        label(thermal + (name.isEmpty ? "" : "  ·  " + name) + memory, 36, 272, 24, .lightGray)
+        fill(0, 0, 720, CGFloat(height) / 2, 0x0D0F14)
+        if cores { drawCores(ctx, s, recording != nil, fill) } else { drawStrip(ctx, s, recording, fill) }
         return true
+    }
+
+    private typealias Fill = (CGFloat, CGFloat, CGFloat, CGFloat, Int) -> Void
+
+    private func dot(_ ctx: CGContext, _ x: CGFloat, _ y: CGFloat, _ color: Int) {
+        ctx.setFillColor(Self.tone(color).cgColor)
+        ctx.fillEllipse(in: CGRect(x: x - 7, y: y - 7, width: 14, height: 14))
+    }
+
+    private func drawStrip(_ ctx: CGContext, _ s: PulseSnapshot, _ recording: Double?, _ fill: Fill) {
+        let watts = s.live_w.isFinite ? s.live_w : s.system_w.isFinite ? s.system_w : s.watts
+        let game = s.app_cpu.isFinite
+        let cells: [(String, String, Int)] = [
+            ("FPS", s.fps.reading(), 0x77DFAC),
+            (s.live_w.isFinite ? "≈WATT" : "WATT", s.power == 3 ? "Şarj" : watts.reading(2), 0xF6BB68),
+            ("PİL °C", s.battery_c.reading(1), 0xFF8982),
+            (game ? "OYUN CPU %" : "CPU %", (game ? s.app_cpu : s.cpu).reading(), 0x80B6FF),
+            ("GPU %", s.gpu.reading(), 0xBC9BFF)
+        ]
+        for (index, cell) in cells.enumerated() {
+            let x = 72 + 144 * CGFloat(index)
+            if index > 0 { fill(144 * CGFloat(index), 18, 2, 98, 0x262C3A) }
+            write(cell.0, x, 32, 25, 0xD8DFEB, .semibold, room: 130)
+            write(cell.1, x, 86, cell.1.count >= 5 ? 44 : 54, cell.2, .heavy, room: 130)
+        }
+        fill(16, 129, 688, 2, 0x262C3A)
+        dot(ctx, 25, 155, recording != nil ? 0xFF635F : s.source == 3 ? 0xF6BB68 : 0x81E6BB)
+        write(recording.map(clock) ?? (s.source == 3 ? "MOCK" : "CANLI"), 42, 155, 23, 0xEDF2FA, anchor: 0, room: 130)
+        if details && s.cpu_c.isFinite && s.gpu_c.isFinite {
+            write("CPU ≈" + s.cpu_c.reading() + "°C", 274, 155, 24, 0xA7CCFF, room: 177)
+            write("GPU ≈" + s.gpu_c.reading() + "°C", 461, 155, 24, 0xCDAFFF, room: 177)
+        } else {
+            write(details ? "Isı tahmini bekleniyor" : "PULSE", 360, 155, 23, 0xA1AABC, .semibold, room: 340)
+        }
+        write(Self.time.string(from: Date()), 698, 155, 23, 0xC3CAD9, .semibold, anchor: 1, room: 130)
+    }
+
+    private func drawCores(_ ctx: CGContext, _ s: PulseSnapshot, _ recording: Bool, _ fill: Fill) {
+        let loads = s.coreLoads
+        for index in 0..<6 {
+            let load = index < loads.count ? loads[index] : .nan
+            let fast = index >= 4
+            let color = fast ? 0xC6A1FF : 0x81C4FF
+            let x = 120 + CGFloat(index % 3) * 240
+            let y = CGFloat(index / 3) * CGFloat(height) / 4
+            write(coreName(index, of: 6), x - 62, y + 44, 34, color, room: 60)
+            write(load.isFinite ? load.reading() + "%" : "—", x + 38, y + 44, 40, 0xF4F7FC, room: 120)
+            fill(x - 98, y + 79, 196, 11, 0x2A3242)
+            fill(x - 98, y + 79, 196 * CGFloat(load.isFinite ? min(100, max(0, load)) : 0) / 100, 11, color)
+            guard details else { continue }
+            let mhz = fast ? s.p_mhz : s.e_mhz, watts = s.coreWatts(index)
+            var parts = [String]()
+            if mhz.isFinite { parts.append("≈" + (mhz / 1000).reading(2) + " GHz") }
+            if watts.isFinite { parts.append("≈" + watts.reading(2) + " W") }
+            write(parts.isEmpty ? "—" : parts.joined(separator: "  "), x, y + 118, 22, 0xD2DAEB, .semibold, room: 222)
+        }
+        if recording { dot(ctx, 13, 13, 0xFF635F) }
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
