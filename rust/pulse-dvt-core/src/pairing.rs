@@ -65,8 +65,8 @@ pub fn valid_udid(value: &str) -> bool {
 
 fn identifier(dict: &Dictionary, key: &str) -> Result<String> {
     let id = dict.get(key).and_then(Value::as_string).ok_or(103)?;
-    let parts: Vec<_> = id.split('-').map(str::len).collect();
-    if parts != [8,4,4,4,12] || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+    // Windows pairing records can use identifiers outside the UUID format.
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(103);
     }
     Ok(id.to_owned())
@@ -102,6 +102,36 @@ pub fn read(path: String) -> Result<Record> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Dictionary, Value, identifier};
+
+    #[test]
+    fn accepts_windows_pairing_identifiers() {
+        let mut dict = Dictionary::new();
+        for (host, buid) in [
+            ("WinHost-17Pro", "A1B2C3D4-0123456789ABCDEF"),
+            ("12345678-90AB-CDEF-1234-567890ABCDEF", "Windows0123456789ABCDEF01"),
+        ] {
+            dict.insert("HostID".into(), Value::String(host.into()));
+            dict.insert("SystemBUID".into(), Value::String(buid.into()));
+            assert_eq!(identifier(&dict, "HostID").unwrap(), host);
+            assert_eq!(identifier(&dict, "SystemBUID").unwrap(), buid);
+        }
+    }
+
+    #[test]
+    fn rejects_missing_non_string_and_unsafe_identifiers() {
+        for key in ["HostID", "SystemBUID"] {
+            let mut dict = Dictionary::new();
+            assert_eq!(identifier(&dict, key), Err(103));
+            dict.insert(key.into(), Value::Boolean(true));
+            assert_eq!(identifier(&dict, key), Err(103));
+            for id in ["", " host", "abc\n", "a_b", "a/b", "a.b", "ü"] {
+                dict.insert(key.into(), Value::String(id.into()));
+                assert_eq!(identifier(&dict, key), Err(103), "{key}: {id:?}");
+            }
+        }
+    }
+
     #[test]
     fn malformed_plist_fails_before_connect() {
         let path = std::env::temp_dir().join(format!("pulse-{}.plist", std::process::id()));
