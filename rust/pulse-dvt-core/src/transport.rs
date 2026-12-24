@@ -7,7 +7,7 @@ use idevice::{
 };
 use plist::{Dictionary, Value};
 use rustls::pki_types::ServerName;
-use std::{future::Future, io::Cursor, net::SocketAddr};
+use std::{future::Future, io::{self, Cursor}, net::SocketAddr};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream, time::{Duration, sleep, timeout}};
 use tokio_rustls::TlsConnector;
 
@@ -17,11 +17,23 @@ async fn limit<T>(code: i32, f: impl Future<Output = Result<T>>) -> Result<T> {
     timeout(Duration::from_secs(9), f).await.map_err(|_| code)?
 }
 
+fn tcp_failure(addr: SocketAddr, state: &Shared, error: io::Error) -> i32 {
+    let kind = error.kind();
+    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+    s.sample.detail = error.raw_os_error().unwrap_or(0);
+    s.tcp_error = Some(format!("{addr} | std::io::ErrorKind::{kind:?}"));
+    match kind {
+        io::ErrorKind::PermissionDenied => 201,
+        io::ErrorKind::TimedOut => 204,
+        _ => 203,
+    }
+}
+
 async fn tcp(addr: SocketAddr, state: &Shared) -> Result<TcpStream> {
-    TcpStream::connect(addr).await.map_err(|e| {
-        update(state, |s| s.detail = e.raw_os_error().unwrap_or(0));
-        203
-    })
+    // A Tokio deadline has no OS errno. Preserve that distinction from ETIMEDOUT.
+    timeout(Duration::from_secs(9), TcpStream::connect(addr)).await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        .map_err(|e| tcp_failure(addr, state, e))
 }
 
 async fn secure(stream: TcpStream, record: &Record) -> Result<Socket> {
@@ -135,7 +147,7 @@ async fn battery(state: &Shared, mut lock: Socket, addr: SocketAddr, record: Rec
 pub async fn run(state: &Shared, record: Record, addr: SocketAddr,
                  archive: Vec<u8>, scale: f64) -> Result<()> {
     update(state, |s| s.stage = 2);
-    let raw = limit(204, tcp(addr, state)).await?;
+    let raw = tcp(addr, state).await?;
     update(state, |s| s.stage = 3);
     let mut lock = limit(300, session(raw, &record)).await?;
     update(state, |s| s.stage = 4);
@@ -196,6 +208,37 @@ pub async fn run(state: &Shared, record: Record, addr: SocketAddr,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_failure_preserves_kind_address_and_os_error() {
+        let state = Shared::default();
+        let addr = "[::1]:62078".parse().unwrap();
+        let denied = io::Error::from_raw_os_error(1); // EPERM on Darwin
+        assert_eq!(tcp_failure(addr, &state, denied), 201);
+        {
+            let s = state.lock().unwrap();
+            assert_eq!(s.sample.detail, 1);
+            assert_eq!(s.tcp_error.as_deref(), Some("[::1]:62078 | std::io::ErrorKind::PermissionDenied"));
+        }
+        assert_eq!(tcp_failure(addr, &state, io::ErrorKind::TimedOut.into()), 204);
+        let s = state.lock().unwrap();
+        assert_eq!(s.sample.detail, 0);
+        assert!(s.tcp_error.as_ref().unwrap().ends_with("TimedOut"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn refused_loopback_is_a_real_socket_error() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let state = Shared::default();
+        assert_eq!(tcp(addr, &state).await.unwrap_err(), 203);
+        let s = state.lock().unwrap();
+        assert_ne!(s.sample.detail, 0);
+        assert_eq!(io::Error::from_raw_os_error(s.sample.detail).kind(), io::ErrorKind::ConnectionRefused);
+        assert_eq!(s.tcp_error, Some(format!("{addr} | std::io::ErrorKind::ConnectionRefused")));
+    }
+
     #[test]
     fn signed_current() {
         let mut values = Dictionary::new();

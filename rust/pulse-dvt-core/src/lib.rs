@@ -45,6 +45,7 @@ impl Default for PulseSnapshot {
 struct State {
     sample: PulseSnapshot,
     updated: Option<Instant>,
+    tcp_error: Option<String>,
 }
 type Shared = Arc<Mutex<State>>;
 type Result<T> = std::result::Result<T, i32>;
@@ -105,6 +106,12 @@ unsafe fn string(p: *const c_char) -> Result<String> {
     unsafe { CStr::from_ptr(p) }.to_str().map(str::to_owned).map_err(|_| 100)
 }
 
+fn endpoint(address: &str, port: u16) -> Result<SocketAddr> {
+    if port == 0 { return Err(200); }
+    let ip = address.trim().parse().map_err(|_| 200)?;
+    Ok(SocketAddr::new(ip, port))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pulse_validate(path: *const c_char) -> i32 {
     std::panic::catch_unwind(|| unsafe { string(path) }.and_then(pairing::read)
@@ -120,12 +127,12 @@ pub unsafe extern "C" fn pulse_start(
         let record = match unsafe { string(path) }.and_then(pairing::read) {
             Ok(r) => r, Err(code) => return code,
         };
-        let Ok(ip) = unsafe { string(address) }.unwrap_or_default().parse() else { return 200 };
-        if port == 0 { return 200; }
+        let Ok(address) = (unsafe { string(address) }) else { return 200 };
+        let Ok(addr) = endpoint(&address, port) else { return 200 };
         if archive.is_null() || !(1..=65536).contains(&length)
             || !ns_per_tick.is_finite() || ns_per_tick <= 0.0 { return 500; }
         let data = unsafe { std::slice::from_raw_parts(archive, length) }.to_vec();
-        launch(Some((record, SocketAddr::new(ip, port), data, ns_per_tick)))
+        launch(Some((record, addr, data, ns_per_tick)))
     }).unwrap_or(901)
 }
 
@@ -135,6 +142,23 @@ pub extern "C" fn pulse_mock() -> i32 { launch(None) }
 #[unsafe(no_mangle)]
 pub extern "C" fn pulse_stop() {
     *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+// Copy while the session is alive. No pointer into Rust storage escapes the lock.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_tcp_error(buffer: *mut c_char, capacity: usize) {
+    if buffer.is_null() || capacity == 0 { return; }
+    unsafe { *buffer = 0; }
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = guard.as_ref() else { return };
+    let state = session.state.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(message) = &state.tcp_error {
+        let n = message.len().min(capacity - 1);
+        unsafe {
+            std::ptr::copy_nonoverlapping(message.as_ptr(), buffer.cast::<u8>(), n);
+            *buffer.add(n) = 0;
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -155,6 +179,27 @@ pub extern "C" fn pulse_snapshot() -> PulseSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use super::endpoint;
+
+    #[test]
+    fn numeric_endpoints_include_loopback_and_tunnels() {
+        for host in ["10.7.0.1", "127.0.0.1", "192.168.1.17", "::1", "fd00::1"] {
+            let addr = endpoint(&format!(" {host}\n"), 62078).unwrap();
+            assert_eq!(addr.ip().to_string(), host);
+            assert_eq!(addr.port(), 62078);
+        }
+        assert_eq!(endpoint("::1", 1).unwrap().to_string(), "[::1]:1");
+        assert!(endpoint("127.0.0.1", 65535).is_ok());
+    }
+
+    #[test]
+    fn invalid_endpoint_is_not_a_tcp_error() {
+        for host in ["", "localhost", "127.0.0.1:62078", "256.0.0.1", "::x"] {
+            assert_eq!(endpoint(host, 62078), Err(200));
+        }
+        assert_eq!(endpoint("10.7.0.1", 0), Err(200));
+    }
+
     #[test]
     fn abi() {
         assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 96);
