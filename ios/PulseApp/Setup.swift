@@ -5,7 +5,8 @@ struct Setup: View {
     @ObservedObject var model: Telemetry
     @State private var importing = false
     @State private var deleting = false
-    @FocusState private var editing: Bool
+    private enum Field: Hashable { case address, port }
+    @FocusState private var editing: Field?
     private let steps = [
         "Eşleştirme kaydı", "Yerel ağ ve TCP", "Lockdown · TLS ve UDID",
         "CoreDevice Proxy", "RSD · Instruments", "DVT kanalı", "Telemetri akışı"
@@ -35,17 +36,17 @@ struct Setup: View {
                 Section {
                     HStack {
                         Text("Tünel IP")
-                        TextField("10.7.0.1", text: $model.address)
+                        TextField("IP adresi", text: $model.address)
                             .multilineTextAlignment(.trailing)
                             .keyboardType(.asciiCapable)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($editing)
+                            .focused($editing, equals: .address)
                     }
                     HStack {
                         Text("Lockdown portu")
-                        TextField("62078", text: $model.port)
+                        TextField("Port", text: $model.port)
                             .keyboardType(.numberPad).multilineTextAlignment(.trailing)
-                            .focused($editing)
+                            .focused($editing, equals: .port)
                     }
                 } header: { Text("Uç nokta") } footer: {
                     Text("Aynı iPhone’un lockdownd ve dinamik servis portlarına ulaşan bir yol gerekir. Pulse VPN başlatmaz.")
@@ -55,7 +56,15 @@ struct Setup: View {
                     if model.running {
                         Button("Durdur", role: .destructive) { model.stop() }
                     } else {
-                        Button { editing = false; model.connect() } label: {
+                        Button {
+                            editing = nil
+                            // Flush the text field's final edit before reading both bindings.
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                            to: nil, from: nil, for: nil)
+                            DispatchQueue.main.async {
+                                model.connect(address: model.address, port: model.port)
+                            }
+                        } label: {
                             Label("Bağlantıyı test et ve izle", systemImage: "play.fill").bold()
                         }
                     }
@@ -79,10 +88,18 @@ struct Setup: View {
                             }
                         }
                     }
+                    if !model.target.isEmpty {
+                        Text(verbatim: "TCP · " + model.target)
+                            .font(.callout.monospaced()).textSelection(.enabled)
+                    }
                     if model.error != 0 {
-                        Text("E\(model.error) · \(diagnosis(model.error)) \(model.detail)")
+                        Text(verbatim: "E\(model.error) · \(diagnosis(model.error))")
                             .foregroundStyle(.orange).font(.callout)
-                        if model.error == 201 {
+                        if !model.detail.isEmpty {
+                            Text(verbatim: model.detail).font(.footnote.monospaced())
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if model.error == 201 || model.networkDenied {
                             Link("Ayarları aç", destination: URL(string: UIApplication.openSettingsURLString)!)
                         }
                     }
@@ -104,7 +121,7 @@ struct Setup: View {
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Bitti") { editing = false }
+                    Button("Bitti") { editing = nil }
                 }
             }
             .confirmationDialog("Eşleştirme kaydı silinsin mi?", isPresented: $deleting) {
@@ -130,7 +147,7 @@ private func diagnosis(_ code: Int32) -> String {
     case 105: return "Cihaz, host veya kök sertifikası geçersiz."
     case 106: return "Host anahtarı okunamadı veya sertifikayla uyuşmuyor."
     case 200: return "Sayısal IPv4 / IPv6 adresi ve 1–65535 arası port girin."
-    case 201: return "Yerel ağ erişimi engellendi. Ayarlar’dan izin verip tekrar deneyin."
+    case 201: return "TCP erişimi reddedildi. Yerel ağ iznini ve ağ kurallarını kontrol edin."
     case 203: return "TCP bağlantısı kurulamadı."
     case 204: return "TCP zaman aşımı. Tüneli ve portu kontrol edin."
     case 300: return "Lockdown oturumu zaman aşımına uğradı."

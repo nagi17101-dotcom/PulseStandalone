@@ -25,7 +25,9 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Pulse, bu iPhone’un performans verilerini okumak için belirttiğiniz yerel tünel adresine bağlanır.</string>
+    <string>Pulse, bu iPhone’un performans verilerini okumak için yerel ağda cihaz hizmetlerini arar ve belirttiğiniz tünel adresine bağlanır.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_apple-mobdev2._tcp</string></array>
     <key>UIBackgroundModes</key><array><string>audio</string></array>
 </dict>
 </plist>

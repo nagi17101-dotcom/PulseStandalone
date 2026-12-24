@@ -20,13 +20,17 @@ final class Telemetry: ObservableObject {
     @Published private(set) var stage = 0
     @Published private(set) var error: Int32 = 0
     @Published private(set) var detail = ""
+    @Published private(set) var target = ""
+    @Published private(set) var networkDenied = false
     @Published private(set) var paired = false
     @Published private(set) var thermal = "—"
     @Published private(set) var battery = "—"
     @Published private(set) var running = false
 
     private var timer: Timer?
-    private var probe: NWConnection?
+    private var browser: NWBrowser?
+    private var browseResponded = false
+    private var permissionTask: Task<Void, Never>?
     private var foreground = true
     private let record = URL.documentsDirectory.appending(path: "Pulse.mobiledevicepairing")
 
@@ -109,10 +113,17 @@ final class Telemetry: ObservableObject {
         } catch { fail(100) }
     }
 
+    private func endBrowse() {
+        browser?.stateUpdateHandler = nil
+        browser?.cancel()
+        browser = nil
+        browseResponded = false
+        permissionTask?.cancel()
+        permissionTask = nil
+    }
+
     func stop() {
-        probe?.stateUpdateHandler = nil
-        probe?.cancel()
-        probe = nil
+        endBrowse()
         timer?.invalidate()
         timer = nil
         hud.stop()
@@ -123,14 +134,18 @@ final class Telemetry: ObservableObject {
         stage = 0
         error = 0
         detail = ""
+        target = ""
+        networkDenied = false
         sample = pulse_snapshot()
     }
 
     func fail(_ code: Int32, _ reason: String = "") {
         let failedAt = stage
+        let denied = networkDenied && failedAt == 2
         stop()
         error = code
-        detail = reason
+        networkDenied = denied
+        detail = reason + (denied ? "\nBonjour · Yerel ağ erişimi engellendi." : "")
         stage = max(1, failedAt)
     }
 
@@ -145,49 +160,68 @@ final class Telemetry: ObservableObject {
         tab = 0
     }
 
-    func connect() {
+    func connect(address input: String, port portText: String) {
+        guard !running, foreground else { return }
         stop()
         stage = 1
         let code = pulse_validate(record.path)
         guard code == 0 else { fail(code); return }
         stage = 2
-        address = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard IPv4Address(address) != nil || IPv6Address(address) != nil,
-              let n = UInt16(port), n > 0, let endpoint = NWEndpoint.Port(rawValue: n) else {
-            fail(200); return
+        let endpoint: LockdownEndpoint
+        do {
+            endpoint = try LockdownEndpoint(address: input, portText: portText)
+        } catch LockdownEndpoint.Invalid.address {
+            fail(200, "Tünel IP alanı geçersiz."); return
+        } catch {
+            fail(200, "Lockdown portu geçersiz."); return
         }
+        address = endpoint.host
+        port = String(endpoint.port)
+        target = endpoint.label
         UserDefaults.standard.set(address, forKey: "address")
         UserDefaults.standard.set(port, forKey: "port")
         running = true
-        let test = NWConnection(host: NWEndpoint.Host(address), port: endpoint, using: .tcp)
-        probe = test
-        test.stateUpdateHandler = { [weak self, weak test] state in
+        requestLocalNetwork(then: endpoint)
+    }
+
+    // A VPN or loopback route may never trigger iOS local network privacy by itself.
+    // Browse in the foreground, without opening a throwaway TCP connection.
+    private func requestLocalNetwork(then endpoint: LockdownEndpoint) {
+        let parameters = NWParameters()
+        parameters.includePeerToPeer = true
+        let check = NWBrowser(for: .bonjour(type: "_apple-mobdev2._tcp", domain: "local."),
+                              using: parameters)
+        browser = check
+        check.stateUpdateHandler = { [weak self, weak check] state in
             DispatchQueue.main.async {
-                guard let self, let test, self.probe === test else { return }
+                guard let self, let check, self.browser === check else { return }
                 switch state {
-                case .ready:
-                    self.probe = nil
-                    test.stateUpdateHandler = nil
-                    test.cancel()
-                    self.startCore(n)
-                case .waiting(let reason), .failed(let reason):
-                    if test.currentPath?.unsatisfiedReason == .localNetworkDenied {
-                        self.fail(201)
-                    } else if case .failed = state {
-                        self.fail(203, reason.localizedDescription)
-                    }
-                default: break
+                case .waiting(.dns(let code)), .failed(.dns(let code)):
+                    self.networkDenied = code == -65570 // kDNSServiceErr_PolicyDenied
+                case .ready: self.networkDenied = false
+                case .waiting, .failed: break
+                default: return
                 }
+                self.browseResponded = true
             }
         }
-        test.start(queue: .main)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak test] in
-            guard let self, let test, self.probe === test else { return }
-            self.fail(test.currentPath?.unsatisfiedReason == .localNetworkDenied ? 201 : 204)
+        check.start(queue: .main)
+        permissionTask = Task { @MainActor [weak self, weak check] in
+            // Do not consume the Rust connect timeout while the system alert is visible.
+            // No discovered device is required, even if Bonjour is denied.
+            var activeTicks = 0
+            while activeTicks < 24 {
+                do { try await Task.sleep(nanoseconds: 125_000_000) } catch { return }
+                activeTicks = UIApplication.shared.applicationState == .active ? activeTicks + 1 : 0
+                if activeTicks >= 8 && self?.browseResponded == true { break }
+            }
+            guard let self, let check, self.browser === check, self.foreground else { return }
+            self.endBrowse()
+            self.startCore(endpoint)
         }
     }
 
-    private func startCore(_ n: UInt16) {
+    private func startCore(_ endpoint: LockdownEndpoint) {
         do {
             // Restrict KDebug to the display subclass, without stack sampling.
             let filter = NSSet(array: [0x31800000])
@@ -200,9 +234,10 @@ final class Telemetry: ObservableObject {
             }
             let scale = Double(timebase.numer) / Double(timebase.denom)
             let code = archive.withUnsafeBytes { ptr in
-                pulse_start(record.path, address, n, ptr.bindMemory(to: UInt8.self).baseAddress, ptr.count, scale)
+                pulse_start(record.path, endpoint.host, endpoint.port,
+                            ptr.bindMemory(to: UInt8.self).baseAddress, ptr.count, scale)
             }
-            guard code == 0 else { fail(code); return }
+            guard code == 0 else { fail(code, endpoint.label); return }
             beginPolling()
         } catch { fail(500) }
     }
@@ -221,7 +256,17 @@ final class Telemetry: ObservableObject {
         let value = pulse_snapshot()
         if !mock { stage = max(stage, Int(value.stage)) }
         if value.error != 0 {
-            fail(value.error, value.detail == 0 ? "" : "errno \(value.detail)")
+            if value.stage == 2 {
+                var message = [CChar](repeating: 0, count: 256)
+                pulse_tcp_error(&message, 256)
+                let tcp = String(cString: message)
+                let os = value.detail != 0 ? LockdownEndpoint.errnoLabel(value.detail)
+                    : value.error == 204 ? "Uygulama zaman aşımı (9 sn) · OS errno yok"
+                    : "OS errno yok"
+                fail(value.error, (tcp.isEmpty ? target : tcp) + "\n" + os)
+            } else {
+                fail(value.error)
+            }
             return
         }
         localReadings()
