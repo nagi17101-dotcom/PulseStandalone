@@ -1,4 +1,4 @@
-use crate::{Result, Shared, dtx::{open, packet, send}};
+use crate::{Result, Shared, dtx::{open, packet, send}, game::Output};
 use idevice::{ReadWrite, dvt::message::AuxValue, installation_proxy::InstallationProxyClient};
 use plist::{Dictionary, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -27,13 +27,19 @@ pub async fn list(client: Option<InstallationProxyClient>, state: &Shared) {
     state.lock().unwrap_or_else(|e| e.into_inner()).apps = Some(lines.into_iter().map(|l| l.1).collect());
 }
 
-fn arguments(bundle: String, metal_hud: bool) -> Vec<AuxValue> {
+fn arguments(bundle: String, mode: i32) -> Vec<AuxValue> {
     let mut environment = Dictionary::new();
-    if metal_hud { environment.insert("MTL_HUD_ENABLED".into(), "1".into()); }
+    if mode > 0 {
+        // Transparent, not hidden: a hidden HUD stops writing.
+        for (key, value) in [("MTL_HUD_ENABLED", "1"), ("MTL_HUD_LOG_ENABLED", "1"), ("MTL_HUD_OPACITY", "0")] {
+            environment.insert(key.into(), value.into());
+        }
+    }
+    if mode == 2 { environment.insert("OS_ACTIVITY_DT_MODE".into(), "enable".into()); }
     let mut options = Dictionary::new();
     options.insert("StartSuspendedKey".into(), false.into());
     // The HUD needs a fresh start. Otherwise a running game keeps its progress.
-    options.insert("KillExisting".into(), metal_hud.into());
+    options.insert("KillExisting".into(), (mode > 0).into());
     [Value::String(String::new()), Value::String(bundle), Value::Dictionary(environment),
      Value::Array(vec![]), Value::Dictionary(options)].map(AuxValue::archived_value).into()
 }
@@ -44,8 +50,10 @@ fn finish(state: &Shared, code: i32) {
 }
 
 async fn replies(mut reader: impl AsyncRead + Unpin, state: &Shared) -> Result<()> {
+    let mut output = Output::default();
     loop {
         let p = packet(&mut reader).await?;
+        if p.conversation == 0 && p.kind == 2 { output.receive(p.aux, state); }
         if p.conversation != 1 || p.id < 2 { continue; }
         let refused = p.kind == 4 || p.body.windows(7).any(|w| w == b"NSError");
         finish(state, if refused { -1 } else { 2 });
@@ -56,10 +64,10 @@ async fn requests(mut writer: impl AsyncWrite + Unpin, state: &Shared) -> Result
     let mut id = 2;
     loop {
         let request = state.lock().unwrap_or_else(|e| e.into_inner()).request.take();
-        if let Some((bundle, metal_hud)) = request {
+        if let Some((bundle, mode)) = request {
             send(&mut writer, id, 1,
                  "launchSuspendedProcessWithDevicePath:bundleIdentifier:environment:arguments:options:",
-                 arguments(bundle, metal_hud), true).await?;
+                 arguments(bundle, mode), true).await?;
             id += 1;
         }
         sleep(Duration::from_millis(250)).await;
@@ -99,6 +107,21 @@ mod tests {
         app.insert("CFBundleDisplayName".into(), "Oyun".into());
         app.insert("LSApplicationCategoryType".into(), "public.app-category.racing-games".into());
         assert_eq!(line(&Value::Dictionary(app)).unwrap().1, "com.x.y\tOyun\t1\n");
+    }
+
+    #[tokio::test]
+    async fn game_output_becomes_frames() {
+        let state = Shared::default();
+        let (near, mut far) = tokio::io::duplex(65536);
+        for text in ["hello\n", "metal-HUD: 10,100.5,200.5,16.67,3.1,16.", "67,3.0,33.33,4\n"] {
+            send(&mut far, 1, -1, "outputReceived:fromProcess:atTime:",
+                 vec![AuxValue::archived_value(text), AuxValue::U32(7)], false).await.unwrap();
+        }
+        drop(far);
+        assert!(replies(near, &state).await.is_err());
+        let s = state.lock().unwrap();
+        assert_eq!((s.game, s.sample.source), (4, 4));
+        assert_eq!(s.frames, [16.67, 16.67, 33.33]);
     }
 
     #[tokio::test]

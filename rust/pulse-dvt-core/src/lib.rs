@@ -1,5 +1,6 @@
 mod apps;
 mod dtx;
+mod game;
 mod load;
 mod metrics;
 mod pairing;
@@ -124,9 +125,12 @@ struct State {
     frames: VecDeque<f64>,
     tcp_error: Option<String>,
     apps: Option<String>,
-    request: Option<(String, bool)>,
+    request: Option<(String, i32)>,
     // 0 none, 1 waiting, 2 started, -1 failed.
     launch: i32,
+    // See pulse_game_status.
+    game: i32,
+    game_at: Option<Instant>,
 }
 type Shared = Arc<Mutex<State>>;
 type Result<T> = std::result::Result<T, i32>;
@@ -148,6 +152,12 @@ fn hand_over(state: &Shared, fresh: &mut Vec<f64>) {
 
 static SINGLE: AtomicBool = AtomicBool::new(true);
 fn single_frames() -> bool { SINGLE.load(Ordering::Relaxed) }
+
+// The opened game reported its frames within the last seconds.
+fn game_live(state: &Shared) -> bool {
+    let s = state.lock().unwrap_or_else(|e| e.into_inner());
+    single_frames() && s.game_at.is_some_and(|t| t.elapsed().as_secs() < 5)
+}
 
 struct Session {
     state: Shared,
@@ -268,19 +278,27 @@ pub unsafe extern "C" fn pulse_apps(buffer: *mut c_char, capacity: usize) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pulse_launch(bundle: *const c_char, metal_hud: bool) {
+pub unsafe extern "C" fn pulse_launch(bundle: *const c_char, mode: i32) {
     let Ok(bundle) = (unsafe { string(bundle) }) else { return };
     let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = guard.as_ref() else { return };
     let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
-    state.request = Some((bundle, metal_hud));
+    state.request = Some((bundle, mode));
     state.launch = 1;
+    state.game = (mode > 0) as i32;
+    state.game_at = None;
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pulse_launch_status() -> i32 {
     let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     guard.as_ref().map_or(0, |s| s.state.lock().unwrap_or_else(|e| e.into_inner()).launch)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pulse_game_status() -> i32 {
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map_or(0, |s| s.state.lock().unwrap_or_else(|e| e.into_inner()).game)
 }
 
 #[unsafe(no_mangle)]

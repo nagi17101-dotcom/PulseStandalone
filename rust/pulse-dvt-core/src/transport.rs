@@ -205,6 +205,11 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
 async fn monitor(state: &Shared, adapter: &mut AdapterHandle, rsd: &mut RsdHandshake, port: u16,
                  archive: Vec<u8>, scale: f64) -> Result<()> {
     loop {
+        // The game's own frames need no screen events. Leave that stream closed.
+        if crate::game_live(state) {
+            sleep(Duration::from_millis(500)).await;
+            continue;
+        }
         // After a fault, use averages for a while and then try single frames again.
         let mut again = Instant::now();
         let mut warning = 0;
@@ -215,6 +220,7 @@ async fn monitor(state: &Shared, adapter: &mut AdapterHandle, rsd: &mut RsdHands
                 again += Duration::from_secs(30);
             }
         }
+        if crate::game_live(state) { continue; }
         update(state, |s| {
             s.warning = warning;
             s.stage = 6;
@@ -230,7 +236,7 @@ async fn monitor(state: &Shared, adapter: &mut AdapterHandle, rsd: &mut RsdHands
         let mut graphics = timeout(Duration::from_secs(8), GraphicsClient::new(&mut client))
             .await.map_err(|_| 501)?.map_err(|_| 503)?;
         limit(501, async { graphics.start_sampling(0.25).await.map_err(|_| 504) }).await?;
-        while !crate::single_frames() || Instant::now() < again {
+        while (!crate::single_frames() || Instant::now() < again) && !crate::game_live(state) {
             let tick = limit(505, async { graphics.sample().await.map_err(|_| 506) }).await?;
             if tick.fps.is_finite() && (0.0..=500.0).contains(&tick.fps) {
                 update(state, |s| {

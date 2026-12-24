@@ -231,8 +231,8 @@ final class PictureInPicture: NSObject, ObservableObject,
             write(cell.1, x, 86, cell.1.count >= 5 ? 44 : 54, cell.2, .heavy, room: 130)
         }
         fill(16, 129, 688, 2, 0x262C3A)
-        dot(ctx, 25, 155, recording != nil ? 0xFF635F : s.source == 3 ? 0xF6BB68 : 0x81E6BB)
-        write(recording.map(clock) ?? (s.source == 3 ? "MOCK" : "CANLI"), 42, 155, 23, 0xEDF2FA, anchor: 0, room: 130)
+        dot(ctx, 25, 155, recording != nil && s.source != 4 ? 0xFF635F : s.source == 3 ? 0xF6BB68 : s.source == 4 ? 0x5FB4FF : 0x81E6BB)
+        write(recording.map(clock) ?? (s.source == 3 ? "MOCK" : s.source == 4 ? "OYUN" : "CANLI"), 42, 155, 23, 0xEDF2FA, anchor: 0, room: 130)
         if details && s.cpu_c.isFinite && s.gpu_c.isFinite {
             write("CPU ≈" + s.cpu_c.reading() + "°C", 274, 155, 24, 0xA7CCFF, room: 177)
             write("GPU ≈" + s.gpu_c.reading() + "°C", 461, 155, 24, 0xCDAFFF, room: 177)

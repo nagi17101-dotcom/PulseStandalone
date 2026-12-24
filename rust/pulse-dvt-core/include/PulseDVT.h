@@ -39,8 +39,12 @@ size_t pulse_frames(double *buffer, size_t capacity);
 void pulse_single_frames(bool enabled);
 // One user app per line: bundle, name and 1 for games, separated by tabs. Empty until listed.
 void pulse_apps(char *buffer, size_t capacity);
-// Open an app. With metal_hud a running copy is restarted.
-void pulse_launch(const char *bundle, bool metal_hud);
+// Open an app. 0 brings it to the front. 1 restarts it with an invisible Metal HUD that
+// writes the game's own frame times. 2 also mirrors its system log to that output.
+void pulse_launch(const char *bundle, int32_t mode);
+// Frames of the opened game: 0 not requested, 1 waiting, 2 other output only,
+// 3 times hidden by iOS, 4 received.
+int32_t pulse_game_status(void);
 // 0 none, 1 waiting, 2 started, -1 failed.
 int32_t pulse_launch_status(void);
 void pulse_stop(void);

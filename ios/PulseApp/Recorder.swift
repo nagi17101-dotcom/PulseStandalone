@@ -14,6 +14,7 @@ final class Recorder: ObservableObject {
     /// Keep every frame time, or only one average per second.
     private var singleFrames = true
     private var title: String?
+    private var fromGame = false
 
     private var current: Session?
     private var file: FileHandle?
@@ -114,6 +115,10 @@ final class Recorder: ObservableObject {
         let now = CACurrentMediaTime() - began
         seconds = now
         if visible && Int(now) != Int(elapsed ?? -1) { elapsed = now }
+        if fromGame != (s.source == 4) {
+            fromGame = s.source == 4
+            pending = []
+        }
         pending += frames
         guard now >= next else { return }
         next = now.rounded(.down) + 1
@@ -127,6 +132,9 @@ final class Recorder: ObservableObject {
         row.time = Date().ISO8601Format()
         row.fps = value(s.fps)
         if singleFrames {
+            row.frameSource = s.source == 4 ? "game" : nil
+            // The game reports about once a second. Do not repeat an old value.
+            if s.source == 4 && pending.isEmpty { row.fps = nil }
             row.tapStatus = s.source == 2 ? "fallback" : "ok"
             row.tapMs = pending.isEmpty ? nil : pending.compactMap { value($0) }.filter { $0 > 0 }
         }

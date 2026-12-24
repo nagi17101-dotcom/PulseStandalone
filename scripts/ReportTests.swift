@@ -63,6 +63,28 @@ enum ReportTests {
         r = Report(steady)
         precondition(r.bigJanks == 1 && r.stutter! > 0.1 && r.stutter! < 0.2)
 
+        // Frames of other apps before, between and after the game's own do not count.
+        var own = Session(id: "g", name: "", date: Date())
+        for i in 0..<60 {
+            var row = Row()
+            row.t = Double(i)
+            row.fps = 60
+            row.tapStatus = i == 30 ? "fallback" : "ok"
+            row.tapMs = Array(repeating: 16.67, count: 60)
+            row.frameSource = "game"
+            if i < 5 || i == 30 || i > 55 {
+                row.frameSource = nil
+                row.fps = 120
+                row.tapMs = Array(repeating: 8.33, count: 120)
+            }
+            own.rows.append(row)
+        }
+        own.duration = 60
+        r = Report(own)
+        precondition(r.gameOnly && r.perFrame && r.fps.peak == 60 && r.screenJitter! < 1e-9)
+        precondition(r.frames.filter { $0.v != nil }.count == 50 * 60)
+        precondition(!Report(steady).gameOnly)
+
         // A file must survive a round trip, also without optional keys.
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         encoder.dateEncodingStrategy = .iso8601

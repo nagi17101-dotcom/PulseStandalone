@@ -10,6 +10,7 @@ pub struct Packet {
     pub conversation: u32,
     pub channel: i32,
     pub kind: u8,
+    pub aux: Vec<u8>,
     pub body: Vec<u8>,
 }
 
@@ -48,6 +49,7 @@ pub async fn packet(io: &mut (impl AsyncRead + Unpin)) -> Result<Packet> {
     Ok(Packet {
         id: word(&h,16), conversation: word(&h,20),
         channel: word(&h,24) as i32, kind: bytes[0],
+        aux: bytes[16..offset].to_vec(),
         body: bytes[offset..end].to_vec(),
     })
 }
@@ -102,8 +104,8 @@ pub async fn trace(mut io: impl ReadWrite, state: &Shared, archive: Vec<u8>, sca
         batch(&mut io, &mut frames, scale).await
     }).await.map_err(|_| 514)??;
     let mut last = Instant::now() - Duration::from_secs(1);
-    // Returns only when the user turns single frames off.
-    while crate::single_frames() {
+    // Returns when the user turns single frames off, or the game reports its own.
+    while crate::single_frames() && !crate::game_live(state) {
         if last.elapsed() >= Duration::from_millis(320) {
             update(state, |s| {
                 s.stage = 7;

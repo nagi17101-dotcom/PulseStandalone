@@ -511,7 +511,9 @@ extension Report {
     }
 
     var notes: String {
-        let basis = perFrame
+        let basis = gameOnly
+            ? "Yalnızca oyun. Kare sürelerini oyunun içindeki Metal HUD verdi. Bildirim, PiP ve diğer uygulamaların kareleri sayılmaz. Güç, sıcaklık ve yük kaydın tamamını kapsar."
+            : perFrame
             ? "Kare bazlı. Her karenin süresi cihazın ekran olaylarından gelir ve cihazın tamamını sayar. Jitter ve Low, karenin ekranda kaldığı tazeleme adımlarından hesaplanır. PC hesabı ham olay zamanını kullanır, bu yüzden jitter’ı daha yüksek gösterir."
             : "Saniye bazlı. Tekil kare modu kapalıydı veya akış kesildi. Low ve jitter saniyelik ortalamalardan gelir, kare bazlı kayıtlarla kıyaslanamaz."
         return basis + " Low FPS = 1000 / en uzun %1 veya %5 sürelerin ortalaması. Jitter = 100 × ortalama(|ΔFT|) / ortalama(FT)."

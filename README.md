@@ -34,7 +34,8 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 | Tekil kare modu | Açıkken her kare kaydedilir. Kapalıyken DVT Graphics'ten saniyelik ortalama alınır. |
 | Grafik | En fazla 90 güncelleme. Kare görünümü son 600 karenin her birini çizer. |
 | Toplu FPS | Tekil kare modu kapalıysa, ham akış açılamaz veya kesilirse ayrı DVT Graphics bağlantısından Core Animation FPS. Low, jitter ve kare süresi gösterilmez. Kesilen ham akış 30 saniye sonra yeniden denenir. |
-| Oyunlar | Liste installation_proxy servisinden, açma Instruments processcontrol kanalından yapılır. PiP önce açılır. Metal HUD seçilirse açık oyun yeniden başlatılır. |
+| Oyunlar | Liste installation_proxy servisinden, açma Instruments processcontrol kanalından yapılır. PiP önce açılır. |
+| Yalnızca oyunun kareleri | Deneme aşamasında. Oyun, görünmez Metal HUD ve HUD günlüğü açık olarak yeniden başlatılır. Kare süreleri oyunun processcontrol kanalından gelen çıktısından okunur. Gelmezse veya 5 saniye kesilirse ekran olaylarına dönülür. Raporda oyundan gelmeyen saniyelerin FPS ve kareleri sayılmaz. |
 | Güç | Diagnostics Relay üzerinden IOPMPowerSource, yoksa AppleSmartBattery. `SystemLoad` telefonun toplam gücüdür. Mutlak V × A pil uçlarındaki anlık güçtür. İşleme özgü güç değildir. Eksik veriler çizgiyle gösterilir. |
 | CPU, GPU, RAM | Instruments sysmontap ve Graphics kanalları, saniyede bir. Uygulama satırı o anda işlemciyi en çok kullanan uygulamadır. |
 | Pil ve termal durum | UIDevice ve ProcessInfo. Mock sırasında da gerçektir. |

@@ -18,6 +18,8 @@ final class Telemetry: ObservableObject {
     @Published private(set) var apps = [InstalledApp]()
     @Published private(set) var launching: String?
     @Published private(set) var launchIssue = ""
+    /// pulse_game_status of the last opened game.
+    @Published private(set) var game: Int32 = 0
     /// Frame times of about the last ten seconds.
     @Published private(set) var recent = [Double]()
     @Published var singleFrames = UserDefaults.standard.object(forKey: "singleFrames") as? Bool ?? true {
@@ -72,6 +74,7 @@ final class Telemetry: ObservableObject {
         case 1: return "Kare bazlı"
         case 2: return "Saniyelik ortalama"
         case 3: return "Mock · Sentetik"
+        case 4: return "Yalnızca oyun"
         default: return error != 0 ? "Bağlantı hatası" : running ? "Bağlanıyor" : "Çevrimdışı"
         }
     }
@@ -173,11 +176,12 @@ final class Telemetry: ObservableObject {
     }
 
     /// PiP first: without it iOS suspends Pulse as soon as the game appears.
-    func open(_ app: InstalledApp, record: Bool, metal: Bool) {
+    func open(_ app: InstalledApp, record: Bool, mode: Int32) {
         guard running, launching == nil else { return }
         launching = app.name
         launchIssue = ""
         tab = 0
+        if mode > 0 && !singleFrames && recorder.seconds == nil { singleFrames = true }
         Task { @MainActor in
             defer { launching = nil }
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -190,7 +194,7 @@ final class Telemetry: ObservableObject {
                 launchIssue = "PiP açılamadığı için \(app.name) başlatılmadı."
                 return
             }
-            pulse_launch(app.id, metal)
+            pulse_launch(app.id, mode)
             for _ in 0..<40 {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 let status = pulse_launch_status()
@@ -464,6 +468,8 @@ final class Telemetry: ObservableObject {
         if tab == 3 && apps.isEmpty && !mock { readApps() }
         if !frames.isEmpty && value.source != 2 { recent = Array((recent + frames).suffix(600)) }
         localReadings()
+        let state = pulse_game_status()
+        if state != game { game = state }
         if current != appName { appName = current }
         if value.source != sample.source { history.removeAll() }
         if value.fps.isFinite && value.sequence != sample.sequence {

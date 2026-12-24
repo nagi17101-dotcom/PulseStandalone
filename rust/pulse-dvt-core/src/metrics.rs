@@ -42,7 +42,7 @@ impl Frames {
         changed && !self.samples.is_empty()
     }
 
-    fn push(&mut self, ms: f64) {
+    pub fn push(&mut self, ms: f64) {
         self.samples.push_back(ms);
         self.fresh.push(ms);
         self.total += ms;

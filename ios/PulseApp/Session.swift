@@ -7,6 +7,8 @@ struct Row: Codable {
     var fps: Double?
     var ms: Double?
     var tapStatus: String?
+    /// "game" when the opened game reported these frames itself. nil means all screen events.
+    var frameSource: String?
     var tapMs: [Double]?
     var tapOffset: Double?
     var temp: Double?
@@ -84,6 +86,21 @@ struct Session: Codable, Identifiable {
     }
 }
 
+extension Session {
+    /// Once a game reports its own frames, screen events of other seconds do not count.
+    var onlyGame: Session {
+        guard rows.contains(where: { $0.frameSource == "game" }) else { return self }
+        var s = self
+        for i in s.rows.indices where s.rows[i].frameSource != "game" {
+            s.rows[i].fps = nil
+            s.rows[i].ms = nil
+            s.rows[i].tapMs = nil
+            s.rows[i].tapStatus = "ok"
+        }
+        return s
+    }
+}
+
 struct Mark {
     let t: Double
     let v: Double? // nil separates disconnected stretches
@@ -109,6 +126,7 @@ struct Report {
     let to: Double
     let trimmed: Bool
     let perFrame: Bool
+    let gameOnly: Bool
     let frames: [Mark]
     var duration: Double { to - from }
 
@@ -138,7 +156,9 @@ struct Report {
     var over33 = 0
     var over50 = 0
 
-    init(_ session: Session, range: Range<Int>? = nil) {
+    init(_ recorded: Session, range: Range<Int>? = nil) {
+        let session = recorded.onlyGame
+        gameOnly = session.rows.contains { $0.frameSource == "game" }
         let all = session.rows
         let range = (range ?? 0..<all.count).clamped(to: 0..<all.count)
         let start = range.lowerBound, end = range.upperBound
@@ -297,6 +317,7 @@ struct Report {
     static func timeline(_ s: Session) -> (perFrame: Bool, marks: [Mark]) {
         let tap = s.rows.contains { $0.tapStatus != nil }
             && !s.rows.contains { $0.tapStatus == "fallback" || ($0.tapMs?.contains { !($0 > 0) } ?? false) }
+        let game = s.rows.contains { $0.frameSource == "game" }
         var seconds = [Mark](), frames = [Mark]()
         var last: Double?
         for r in s.rows {
@@ -307,7 +328,10 @@ struct Report {
                 if let own = r.ms, own > 0 { ms = own } else if let fps = r.fps { ms = 1000 / fps }
             }
             seconds.append(Mark(t: r.t, v: ms))
-            guard tap, let batch = r.tapMs else { continue }
+            guard tap else { continue }
+            // Away from the game. Do not compare the frames on both sides.
+            if game && r.frameSource == nil && !frames.isEmpty { frames.append(Mark(t: r.t, v: nil)) }
+            guard let batch = r.tapMs else { continue }
             var t = r.t + (r.tapOffset ?? 0)
             var part = [Mark]()
             for value in batch.reversed() {

@@ -8,6 +8,16 @@ struct Dashboard: View {
     private var s: PulseSnapshot { model.sample }
     private var accent: Color { model.mock ? .orange : .pulse }
 
+    private var gameNote: String? {
+        switch model.game {
+        case 1: return "Oyunun kendi kareleri: oyundan henüz çıktı gelmedi."
+        case 2: return "Oyunun kendi kareleri: çıktı geldi, içinde kare süresi yok."
+        case 3: return "Oyunun kendi kareleri: iOS süreleri gizledi."
+        case 4: return "Oyunun kendi kareleri alındı."
+        default: return nil
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -63,9 +73,12 @@ struct Dashboard: View {
                     } else if s.source == 2 {
                         Text("Kare akışı şu an alınamıyor, ortalama FPS gösteriliyor. 30 sn sonra yeniden denenir.")
                             .font(.footnote).foregroundStyle(.orange)
-                    } else if s.source == 1 || s.source == 3 {
+                    } else if s.source == 1 || s.source >= 3 {
                         Text("Son kare \(s.frame_ms.reading(2)) ms  ·  Low ve jitter son 10 sn")
                             .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let note = gameNote {
+                        Text(note).font(.footnote).foregroundStyle(model.game == 4 ? Color.pulse : .orange)
                     }
                 }.card()
                 VStack(alignment: .leading, spacing: 14) {

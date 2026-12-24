@@ -10,7 +10,8 @@ struct Games: View {
     @ObservedObject var model: Telemetry
     @State private var search = ""
     @AppStorage("launchRecord") private var record = true
-    @AppStorage("launchMetal") private var metal = false
+    @AppStorage("launchOwnFrames") private var own = false
+    @AppStorage("launchMirror") private var mirror = false
     @AppStorage("launchRecent") private var recent = ""
 
     private var found: [InstalledApp] {
@@ -27,9 +28,10 @@ struct Games: View {
             List {
                 Section {
                     Toggle("Açınca kaydı da başlat", isOn: $record)
-                    Toggle("Metal HUD ile aç", isOn: $metal)
+                    Toggle("Yalnızca oyunun kareleri (deneme)", isOn: $own)
+                    if own { Toggle("2. yöntem", isOn: $mirror) }
                 } footer: {
-                    Text(metal ? "Oyun açıksa kapatılıp yeniden başlatılır. Kaydedilmemiş ilerleme kaybolabilir."
+                    Text(own ? "Oyun açıksa kapatılıp yeniden başlatılır, kaydedilmemiş ilerleme kaybolabilir. Oyun kendi karelerini vermezse ekranın tamamı sayılır. Canlı sekmesi sonucu yazar. Olmazsa 2. yöntemi dene."
                             : "Dokununca PiP açılır, sonra oyun gelir. Açık bir oyun kaldığı yerden sürer.")
                 }
                 group("Son açılanlar", last)
@@ -75,6 +77,6 @@ struct Games: View {
     private func open(_ app: InstalledApp) {
         let others = recent.split(separator: "\n").map(String.init).filter { $0 != app.id }
         recent = ([app.id] + others).prefix(5).joined(separator: "\n")
-        model.open(app, record: record, metal: metal)
+        model.open(app, record: record, mode: own ? (mirror ? 2 : 1) : 0)
     }
 }
