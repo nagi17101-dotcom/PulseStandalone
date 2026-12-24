@@ -1,0 +1,116 @@
+use crate::{Result, Shared, dtx::{open, packet, send}};
+use idevice::{ReadWrite, dvt::message::AuxValue, installation_proxy::InstallationProxyClient};
+use plist::{Dictionary, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::{Duration, sleep, timeout};
+
+fn line(app: &Value) -> Option<(String, String)> {
+    let app = app.as_dictionary()?;
+    let get = |key: &str| app.get(key).and_then(Value::as_string).filter(|s| !s.trim().is_empty());
+    let bundle = get("CFBundleIdentifier")?;
+    let name = get("CFBundleDisplayName").or(get("CFBundleName")).unwrap_or(bundle)
+        .replace(|c: char| c.is_control(), " ");
+    let game = get("LSApplicationCategoryType").is_some_and(|c| c.contains("games"));
+    Some((name.to_lowercase(), format!("{bundle}\t{name}\t{}\n", game as u8)))
+}
+
+pub async fn list(client: Option<InstallationProxyClient>, state: &Shared) {
+    let Some(mut client) = client else { return };
+    let fields = ["CFBundleIdentifier", "CFBundleDisplayName", "CFBundleName", "LSApplicationCategoryType"];
+    let mut options = Dictionary::new();
+    options.insert("ApplicationType".into(), "User".into());
+    options.insert("ReturnAttributes".into(), Value::Array(fields.map(Value::from).to_vec()));
+    let Ok(Ok(found)) = timeout(Duration::from_secs(20), client.browse(Some(Value::Dictionary(options)))).await
+        else { return };
+    let mut lines: Vec<_> = found.iter().filter_map(line).collect();
+    lines.sort();
+    state.lock().unwrap_or_else(|e| e.into_inner()).apps = Some(lines.into_iter().map(|l| l.1).collect());
+}
+
+fn arguments(bundle: String, metal_hud: bool) -> Vec<AuxValue> {
+    let mut environment = Dictionary::new();
+    if metal_hud { environment.insert("MTL_HUD_ENABLED".into(), "1".into()); }
+    let mut options = Dictionary::new();
+    options.insert("StartSuspendedKey".into(), false.into());
+    // The HUD needs a fresh start. Otherwise a running game keeps its progress.
+    options.insert("KillExisting".into(), metal_hud.into());
+    [Value::String(String::new()), Value::String(bundle), Value::Dictionary(environment),
+     Value::Array(vec![]), Value::Dictionary(options)].map(AuxValue::archived_value).into()
+}
+
+fn finish(state: &Shared, code: i32) {
+    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+    if s.launch == 1 { s.launch = code; }
+}
+
+async fn replies(mut reader: impl AsyncRead + Unpin, state: &Shared) -> Result<()> {
+    loop {
+        let p = packet(&mut reader).await?;
+        if p.conversation != 1 || p.id < 2 { continue; }
+        let refused = p.kind == 4 || p.body.windows(7).any(|w| w == b"NSError");
+        finish(state, if refused { -1 } else { 2 });
+    }
+}
+
+async fn requests(mut writer: impl AsyncWrite + Unpin, state: &Shared) -> Result<()> {
+    let mut id = 2;
+    loop {
+        let request = state.lock().unwrap_or_else(|e| e.into_inner()).request.take();
+        if let Some((bundle, metal_hud)) = request {
+            send(&mut writer, id, 1,
+                 "launchSuspendedProcessWithDevicePath:bundleIdentifier:environment:arguments:options:",
+                 arguments(bundle, metal_hud), true).await?;
+            id += 1;
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn serve(mut io: impl ReadWrite, state: &Shared) -> Result<()> {
+    timeout(Duration::from_secs(8), open(&mut io, 1, 1, "com.apple.instruments.server.services.processcontrol"))
+        .await.map_err(|_| 501)??;
+    // Keep reading: started apps may also send their output here.
+    let (reader, writer) = tokio::io::split(io);
+    tokio::select! {
+        result = replies(reader, state) => result,
+        result = requests(writer, state) => result,
+    }
+}
+
+pub async fn launcher(io: Option<impl ReadWrite>, state: &Shared) {
+    if let Some(io) = io { let _ = serve(io, state).await; }
+    loop {
+        finish(state, -1);
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_lines() {
+        let mut app = Dictionary::new();
+        assert!(line(&Value::Dictionary(app.clone())).is_none());
+        app.insert("CFBundleIdentifier".into(), "com.x.y".into());
+        app.insert("CFBundleName".into(), "A\tB".into());
+        assert_eq!(line(&Value::Dictionary(app.clone())).unwrap().1, "com.x.y\tA B\t0\n");
+        app.insert("CFBundleDisplayName".into(), "Oyun".into());
+        app.insert("LSApplicationCategoryType".into(), "public.app-category.racing-games".into());
+        assert_eq!(line(&Value::Dictionary(app)).unwrap().1, "com.x.y\tOyun\t1\n");
+    }
+
+    #[tokio::test]
+    async fn launch_reports_a_lost_connection() {
+        let state = Shared::default();
+        state.lock().unwrap().launch = 1;
+        let (near, far) = tokio::io::duplex(64);
+        drop(far);
+        tokio::select! {
+            _ = launcher(Some(near), &state) => {}
+            _ = sleep(Duration::from_millis(200)) => {}
+        }
+        assert_eq!(state.lock().unwrap().launch, -1);
+    }
+}

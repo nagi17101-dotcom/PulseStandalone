@@ -8,6 +8,7 @@ struct Row: Codable {
     var ms: Double?
     var tapStatus: String?
     var tapMs: [Double]?
+    var tapOffset: Double?
     var temp: Double?
     var w: Double?
     var mv: Double?
@@ -51,12 +52,13 @@ struct Session: Codable, Identifiable {
     var reason: String?
     var reportDevice: String?
     var note: String?
+    var deleted: Bool?
     var reportRange: [Int]?
     var stats: Brief?
     var rows = [Row]()
 
     enum CodingKeys: String, CodingKey {
-        case id, name, date, schema, duration, reason, reportDevice, note, reportRange, stats, rows
+        case id, name, date, schema, duration, reason, reportDevice, note, deleted, reportRange, stats, rows
     }
 
     init(id: String, name: String, date: Date) {
@@ -75,6 +77,7 @@ struct Session: Codable, Identifiable {
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         reportDevice = try c.decodeIfPresent(String.self, forKey: .reportDevice)
         note = try c.decodeIfPresent(String.self, forKey: .note)
+        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted)
         reportRange = try c.decodeIfPresent([Int].self, forKey: .reportRange)
         stats = try c.decodeIfPresent(Brief.self, forKey: .stats)
         rows = try c.decodeIfPresent([Row].self, forKey: .rows) ?? []
@@ -124,6 +127,14 @@ struct Report {
     var efficiency: Double?
     var startTemp: Double?
     var bins: [Double?] = [nil, nil, nil, nil]
+    /// The same measures for whole refresh slots, as Android counts them. See onScreen.
+    var screenLow: Double?
+    var screenLow5: Double?
+    var screenJitter: Double?
+    var janks = 0
+    var bigJanks = 0
+    var stutter: Double?
+    var slowest: Mark?
     var over33 = 0
     var over50 = 0
 
@@ -153,6 +164,8 @@ struct Report {
                 pairs += 1
             }
         }
+        slowest = frames.max { ($0.v ?? 0) < ($1.v ?? 0) }
+        if perFrame && !times.isEmpty { measureScreen() }
         if !times.isEmpty {
             let mean = times.reduce(0, +) / Double(times.count)
             ms = mean
@@ -205,6 +218,71 @@ struct Report {
         startTemp = kept.lazy.compactMap(\.temp).first
     }
 
+    /// The panel shows a frame for whole refresh slots. Event times carry about 0.2 ms of noise around
+    /// them, which Android's present times do not have. 240 Hz slots cover every ProMotion rate.
+    static func onScreen(_ ms: Double) -> Double {
+        let slot = 1000.0 / 240
+        return max(1, (ms / slot).rounded()) * slot
+    }
+
+    private mutating func measureScreen() {
+        var times = [Double](), change = 0.0, pairs = 0.0, stuck = 0.0
+        var run = [Double]() // up to three frames before this one, without a gap
+        for mark in frames {
+            guard let raw = mark.v else { run = []; continue }
+            let ms = Self.onScreen(raw)
+            if let last = run.last {
+                change += abs(ms - last)
+                pairs += 1
+            }
+            // PerfDog and GameBench: twice the mean of the last three, and longer than two film frames.
+            if run.count == 3, ms > 2 * run.reduce(0, +) / 3, ms > 1000.0 / 12 {
+                janks += 1
+                if ms > 125 { bigJanks += 1 }
+                stuck += ms
+            }
+            run.append(ms)
+            if run.count > 3 { run.removeFirst() }
+            times.append(ms)
+        }
+        let total = times.reduce(0, +)
+        if pairs > 0 { screenJitter = 100 * change / pairs / (total / Double(times.count)) }
+        stutter = 100 * stuck / total
+        times.sort(by: >)
+        func low(_ percent: Double) -> Double {
+            let n = Int((Double(times.count) * percent / 100).rounded(.up))
+            return 1000 * Double(n) / times[..<n].reduce(0, +)
+        }
+        screenLow = low(1)
+        screenLow5 = low(5)
+    }
+
+    /// Median time between voltage changes.
+    var voltageCadence: Double? {
+        var gaps = [Double](), before: (t: Double, mv: Double)?, last: Double?
+        for r in rows {
+            guard let mv = r.mv else { before = nil; last = nil; continue }
+            if let p = before, r.t - p.t > 2.5 { before = nil; last = nil }
+            if let p = before, p.mv != mv {
+                if let last { gaps.append(r.t - last) }
+                last = r.t
+            }
+            before = (r.t, mv)
+        }
+        gaps.sort()
+        return gaps.isEmpty ? nil : (gaps[(gaps.count - 1) / 2] + gaps[gaps.count / 2]) / 2
+    }
+
+    /// A core's share of its cluster's estimated power, by load.
+    func coreWatts(_ index: Int) -> Double? {
+        extent { r in
+            guard let cores = r.cores, cores.count == 6,
+                  let power = index < 4 ? r.est_e_cluster_w : r.est_p_cluster_w else { return nil }
+            let sum = (index < 4 ? cores[0..<4] : cores[4..<6]).reduce(0, +)
+            return sum > 0 ? power * cores[index] / sum : nil
+        }.mean
+    }
+
     func extent(_ pick: (Row) -> Double?) -> Extent { Extent(rows.compactMap(pick)) }
 
     func core(_ index: Int) -> Extent {
@@ -212,7 +290,7 @@ struct Report {
     }
 
     var brief: Brief {
-        Brief(fps: fps.mean, low: low, w: watts, cpu: extent { $0.systemCpu }.mean, gpu: extent { $0.gpu }.mean)
+        Brief(fps: fps.mean, low: screenLow ?? low, w: watts, cpu: extent { $0.systemCpu }.mean, gpu: extent { $0.gpu }.mean)
     }
 
     // Single frames only when the whole recording has them. Otherwise one mean per second.
@@ -230,7 +308,7 @@ struct Report {
             }
             seconds.append(Mark(t: r.t, v: ms))
             guard tap, let batch = r.tapMs else { continue }
-            var t = r.t
+            var t = r.t + (r.tapOffset ?? 0)
             var part = [Mark]()
             for value in batch.reversed() {
                 part.append(Mark(t: min(s.duration, max(0, t)), v: value))

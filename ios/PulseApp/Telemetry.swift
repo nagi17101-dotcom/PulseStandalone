@@ -15,6 +15,18 @@ final class Telemetry: ObservableObject {
     @Published var tab = 0
     @Published var setup = false
     @Published private(set) var appName = ""
+    @Published private(set) var apps = [InstalledApp]()
+    @Published private(set) var launching: String?
+    @Published private(set) var launchIssue = ""
+    /// Frame times of about the last ten seconds.
+    @Published private(set) var recent = [Double]()
+    @Published var singleFrames = UserDefaults.standard.object(forKey: "singleFrames") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(singleFrames, forKey: "singleFrames")
+            pulse_single_frames(singleFrames)
+            recent = []
+        }
+    }
     @Published var address = UserDefaults.standard.string(forKey: "address") ?? "10.7.0.1"
     @Published var port = UserDefaults.standard.string(forKey: "pairingPort") ?? ""
     @Published private(set) var mock = false
@@ -47,6 +59,7 @@ final class Telemetry: ObservableObject {
     init() {
         UIDevice.current.isBatteryMonitoringEnabled = true
         paired = pulse_validate(record.path) == 0
+        pulse_single_frames(singleFrames)
         hud.onStop = { [weak self] in
             guard let self, !self.foreground else { return }
             self.stop()
@@ -56,8 +69,8 @@ final class Telemetry: ObservableObject {
 
     var source: String {
         switch sample.source {
-        case 1: return "DVT · Ekran olayları"
-        case 2: return "DVT · Toplu FPS"
+        case 1: return "Kare bazlı"
+        case 2: return "Saniyelik ortalama"
         case 3: return "Mock · Sentetik"
         default: return error != 0 ? "Bağlantı hatası" : running ? "Bağlanıyor" : "Çevrimdışı"
         }
@@ -159,6 +172,50 @@ final class Telemetry: ObservableObject {
         } catch { fail(100) }
     }
 
+    /// PiP first: without it iOS suspends Pulse as soon as the game appears.
+    func open(_ app: InstalledApp, record: Bool, metal: Bool) {
+        guard running, launching == nil else { return }
+        launching = app.name
+        launchIssue = ""
+        tab = 0
+        Task { @MainActor in
+            defer { launching = nil }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if !hud.presenting { hud.toggle() }
+            for _ in 0..<40 {
+                if hud.active || !hud.presenting { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard hud.active, running else {
+                launchIssue = "PiP açılamadığı için \(app.name) başlatılmadı."
+                return
+            }
+            pulse_launch(app.id, metal)
+            for _ in 0..<40 {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                let status = pulse_launch_status()
+                if status == 2 {
+                    if record && recorder.seconds == nil { recorder.start(singleFrames: singleFrames, title: app.name) }
+                    return
+                }
+                if status != 1 { break }
+            }
+            launchIssue = "iPhone \(app.name) uygulamasını açmadı. Elle açabilirsin, PiP çalışıyor."
+        }
+    }
+
+    private func readApps() {
+        var bytes = [CChar](repeating: 0, count: 262_144)
+        pulse_apps(&bytes, 262_144)
+        let own = Bundle.main.bundleIdentifier
+        let list: [InstalledApp] = String(cString: bytes).split(separator: "\n").compactMap { line in
+            let part = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard part.count == 3, part[0] != own else { return nil }
+            return InstalledApp(id: part[0], name: part[1], game: part[2] == "1")
+        }
+        if !list.isEmpty { apps = list }
+    }
+
     func removeRecord() {
         stop()
         do {
@@ -193,6 +250,7 @@ final class Telemetry: ObservableObject {
         running = false
         mock = false
         history.removeAll()
+        recent = []
         stage = 0
         error = 0
         detail = ""
@@ -403,6 +461,8 @@ final class Telemetry: ObservableObject {
         }
         // Publishing redraws every screen, so skip it while nobody sees them.
         guard foreground else { return }
+        if tab == 3 && apps.isEmpty && !mock { readApps() }
+        if !frames.isEmpty && value.source != 2 { recent = Array((recent + frames).suffix(600)) }
         localReadings()
         if current != appName { appName = current }
         if value.source != sample.source { history.removeAll() }

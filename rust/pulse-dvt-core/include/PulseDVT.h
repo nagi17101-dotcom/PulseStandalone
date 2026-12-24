@@ -2,6 +2,7 @@
 #define PULSE_DVT_H
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,6 +35,14 @@ void pulse_tcp_error(char *buffer, size_t capacity);
 void pulse_app_name(char *buffer, size_t capacity);
 // Move the frame times (ms) that arrived since the last call. Returns their number.
 size_t pulse_frames(double *buffer, size_t capacity);
+// true: every frame from the event stream. false: one average FPS from DVT Graphics.
+void pulse_single_frames(bool enabled);
+// One user app per line: bundle, name and 1 for games, separated by tabs. Empty until listed.
+void pulse_apps(char *buffer, size_t capacity);
+// Open an app. With metal_hud a running copy is restarted.
+void pulse_launch(const char *bundle, bool metal_hud);
+// 0 none, 1 waiting, 2 started, -1 failed.
+int32_t pulse_launch_status(void);
 void pulse_stop(void);
 #ifdef __cplusplus
 }

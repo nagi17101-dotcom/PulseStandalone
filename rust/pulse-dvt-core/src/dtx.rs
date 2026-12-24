@@ -1,12 +1,12 @@
 use crate::{hand_over, Result, Shared, metrics::Frames, update};
 use idevice::{ReadWrite, dvt::message::{Aux, AuxValue, Message, MessageHeader, PayloadHeader}};
 use plist::Value;
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, time::{Duration, Instant, timeout}};
+use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt}, time::{Duration, Instant, timeout}};
 
 const LIMIT: usize = 8 * 1024 * 1024;
 
 pub struct Packet {
-    id: u32,
+    pub id: u32,
     pub conversation: u32,
     pub channel: i32,
     pub kind: u8,
@@ -19,7 +19,7 @@ fn word(buf: &[u8], at: usize) -> u32 {
 
 // CoreProfile emits unarchived type-1 data. Parse the DTX envelope before
 // deciding whether the payload is an archive or a batch of kd_buf64 records.
-pub async fn packet(io: &mut impl ReadWrite) -> Result<Packet> {
+pub async fn packet(io: &mut (impl AsyncRead + Unpin)) -> Result<Packet> {
     let mut bytes = Vec::new();
     let mut h = [0u8; 32];
     let mut expected = 0;
@@ -52,7 +52,7 @@ pub async fn packet(io: &mut impl ReadWrite) -> Result<Packet> {
     })
 }
 
-pub async fn send(io: &mut impl ReadWrite, id: u32, channel: i32, selector: &str,
+pub async fn send(io: &mut (impl AsyncWrite + Unpin), id: u32, channel: i32, selector: &str,
                   args: Vec<AuxValue>, reply: bool) -> Result<()> {
     let msg = Message::new(
         MessageHeader::new(0, 1, id, 0, channel, reply),
@@ -102,11 +102,13 @@ pub async fn trace(mut io: impl ReadWrite, state: &Shared, archive: Vec<u8>, sca
         batch(&mut io, &mut frames, scale).await
     }).await.map_err(|_| 514)??;
     let mut last = Instant::now() - Duration::from_secs(1);
-    loop {
+    // Returns only when the user turns single frames off.
+    while crate::single_frames() {
         if last.elapsed() >= Duration::from_millis(320) {
             update(state, |s| {
                 s.stage = 7;
                 s.source = 1;
+                s.warning = 0;
                 frames.apply(s);
             });
             hand_over(state, &mut frames.fresh);
@@ -115,6 +117,7 @@ pub async fn trace(mut io: impl ReadWrite, state: &Shared, archive: Vec<u8>, sca
         timeout(Duration::from_secs(10), batch(&mut io, &mut frames, scale))
             .await.map_err(|_| 514)??;
     }
+    Ok(())
 }
 
 #[cfg(test)]

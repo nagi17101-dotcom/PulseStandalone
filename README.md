@@ -28,9 +28,13 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 | --- | --- |
 | FPS | CoreProfileSessionTap, 64 baytlık kd_buf kayıtları ve 0x31800318 ekran olayları. Son yaklaşık bir saniyede aralık sayısı × 1000 / süre (ms). |
 | %1 ve %5 Low | Son 10 saniyedeki en yavaş yüzde diliminin ortalama süresinin tersi. Dilim boyutu yukarı yuvarlanır. Sırasıyla en az 100 ve 20 aralık gerekir. |
-| Jitter | Aynı 10 saniyelik penceredeki kare sürelerinin popülasyon standart sapması (ms). |
-| Grafik | En fazla 90 güncelleme. FPS ve güncelleme anındaki son kare süresi arasında geçiş yapılır. Her ham olay grafiğe ayrı ayrı çizilmez. |
-| Toplu FPS | Ham akış açılamaz veya kesilirse ayrı DVT Graphics bağlantısından Core Animation FPS. Low, jitter ve kare süresi gösterilmez. |
+| Jitter | 100 × ortalama(|ΔFT|) / ortalama(FT), son 10 saniye. FT, karenin ekranda kaldığı süredir. |
+| Tazeleme adımı | Olay zamanlarında yaklaşık 0,2 ms gürültü vardır. Canlı Low ve jitter ile rapordaki karşılıkları, kare süresi 1/240 saniyelik adımlara yuvarlandıktan sonra hesaplanır. Ham süreler kayıtta kalır ve raporda "PC hesabı" olarak ayrıca gösterilir. |
+| Jank | Önceki üç karenin ortalamasının iki katını ve 83,3 ms'yi aşan kare. Büyük jank 125 ms'yi de aşar. |
+| Tekil kare modu | Açıkken her kare kaydedilir. Kapalıyken DVT Graphics'ten saniyelik ortalama alınır. |
+| Grafik | En fazla 90 güncelleme. Kare görünümü son 600 karenin her birini çizer. |
+| Toplu FPS | Tekil kare modu kapalıysa, ham akış açılamaz veya kesilirse ayrı DVT Graphics bağlantısından Core Animation FPS. Low, jitter ve kare süresi gösterilmez. Kesilen ham akış 30 saniye sonra yeniden denenir. |
+| Oyunlar | Liste installation_proxy servisinden, açma Instruments processcontrol kanalından yapılır. PiP önce açılır. Metal HUD seçilirse açık oyun yeniden başlatılır. |
 | Güç | Diagnostics Relay üzerinden IOPMPowerSource, yoksa AppleSmartBattery. `SystemLoad` telefonun toplam gücüdür. Mutlak V × A pil uçlarındaki anlık güçtür. İşleme özgü güç değildir. Eksik veriler çizgiyle gösterilir. |
 | CPU, GPU, RAM | Instruments sysmontap ve Graphics kanalları, saniyede bir. Uygulama satırı o anda işlemciyi en çok kullanan uygulamadır. |
 | Pil ve termal durum | UIDevice ve ProcessInfo. Mock sırasında da gerçektir. |
@@ -49,8 +53,8 @@ Doğrudan bağımlılıklar `idevice =0.1.68`, `plist =1.8.0`, `tokio =1.49.0`. 
 | `.github/workflows/build-ipa.yml` | macos-latest, rustup, XcodeGen, generic/platform=iOS, imzasız Release ve artifact yükleme |
 | `project.yml` | Tek iPhone hedefi, statik XCFramework ve C başlığı arama yolu |
 | `rust/pulse-dvt-core/src/lib.rs` | C ABI, iptal edilebilir oturum ve anlık durum |
-| `pairing.rs`, `transport.rs`, `dtx.rs`, `metrics.rs` | Eşleştirme, servisler, DTX çerçeveleri ve ölçümler |
-| `rust/pulse-dvt-core/include/PulseDVT.h` | Sekiz işlev, sabit genişlikli 336 baytlık PulseSnapshot |
+| `pairing.rs`, `transport.rs`, `dtx.rs`, `metrics.rs`, `load.rs`, `power.rs`, `apps.rs` | Eşleştirme, servisler, DTX çerçeveleri ve ölçümler |
+| `rust/pulse-dvt-core/include/PulseDVT.h` | On iki işlev, sabit genişlikli 336 baytlık PulseSnapshot |
 | `ios/PulseApp/` | SwiftUI, içe aktarma, tanılama, PiP, bridging header ve plist dosyaları |
 | `scripts/build-core.sh` | Cargo testleri, iOS ARM64, sembol ve başlık doğrulama |
 | `scripts/verify.py sources` | Plist ve FFI sözleşmesi ile uygulama simgesi üretimi |

@@ -5,11 +5,15 @@ import QuartzCore
 @MainActor
 final class Recorder: ObservableObject {
     @Published private(set) var sessions = [Session]()
+    @Published private(set) var trash = [Session]()
     @Published private(set) var elapsed: Double?
     @Published var issue = ""
     /// Exact time for PiP. `elapsed` changes once a second, and only while Pulse is on screen.
     private(set) var seconds: Double?
     var visible = true
+    /// Keep every frame time, or only one average per second.
+    private var singleFrames = true
+    private var title: String?
 
     private var current: Session?
     private var file: FileHandle?
@@ -42,7 +46,7 @@ final class Recorder: ObservableObject {
 
     private func reload() {
         let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
-        sessions = files.filter { $0.pathExtension == "json" }.compactMap { url in
+        let all: [Session] = files.filter { $0.pathExtension == "json" }.compactMap { url in
             guard let data = try? Data(contentsOf: url),
                   var s = try? Self.decoder().decode(Session.self, from: data) else { return nil }
             if s.reason == nil {
@@ -56,6 +60,8 @@ final class Recorder: ObservableObject {
             }
             return s
         }.sorted { $0.date > $1.date }
+        sessions = all.filter { $0.deleted != true }
+        trash = all.filter { $0.deleted == true }
     }
 
     nonisolated static func load(_ session: Session) -> Session {
@@ -73,7 +79,7 @@ final class Recorder: ObservableObject {
         try Self.encoder().encode(s).write(to: Self.meta(s.id), options: .atomic)
     }
 
-    func start() {
+    func start(singleFrames: Bool, title: String? = nil) {
         guard current == nil else { return }
         let stamp = DateFormatter()
         stamp.locale = Locale(identifier: "en_US_POSIX")
@@ -91,6 +97,8 @@ final class Recorder: ObservableObject {
             return
         }
         issue = ""
+        self.singleFrames = singleFrames
+        self.title = title
         current = s
         began = CACurrentMediaTime()
         next = 1
@@ -118,8 +126,10 @@ final class Recorder: ObservableObject {
         row.t = (now * 1000).rounded() / 1000
         row.time = Date().ISO8601Format()
         row.fps = value(s.fps)
-        row.tapStatus = s.source == 2 ? "fallback" : "ok"
-        row.tapMs = pending.isEmpty ? nil : pending.compactMap { value($0) }.filter { $0 > 0 }
+        if singleFrames {
+            row.tapStatus = s.source == 2 ? "fallback" : "ok"
+            row.tapMs = pending.isEmpty ? nil : pending.compactMap { value($0) }.filter { $0 > 0 }
+        }
         row.temp = value(s.battery_c)
         row.external = s.power == 3
         if s.power != 3 {
@@ -175,7 +185,7 @@ final class Recorder: ObservableObject {
         s.duration = max(CACurrentMediaTime() - began, written.last?.t ?? 0)
         s.reason = reason
         // The app that was busiest for most of the recording is usually the game.
-        if let name = names.max(by: { $0.value < $1.value })?.key { s.name = name }
+        if let title { s.name = title } else if let name = names.max(by: { $0.value < $1.value })?.key { s.name = name }
         s.rows = written
         s.stats = Report(s).brief
         s.rows = []
@@ -196,9 +206,55 @@ final class Recorder: ObservableObject {
         try? FileManager.default.removeItem(at: Self.rows(id))
     }
 
-    func delete(_ session: Session) {
+    func setDeleted(_ session: Session, _ deleted: Bool) {
+        var s = session
+        s.deleted = deleted ? true : nil
+        s.rows = []
+        do { try save(s) } catch { issue = error.localizedDescription; return }
+        sessions.removeAll { $0.id == s.id }
+        trash.removeAll { $0.id == s.id }
+        if deleted { trash.append(s) } else { sessions.append(s) }
+        sessions.sort { $0.date > $1.date }
+        trash.sort { $0.date > $1.date }
+    }
+
+    func purge(_ session: Session) {
         removeFiles(session.id)
-        sessions.removeAll { $0.id == session.id }
+        trash.removeAll { $0.id == session.id }
+    }
+
+    /// Add a session exported as JSON, by this app or by the PC version.
+    func importFile(_ url: URL) {
+        issue = ""
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size < 100_000_000 else { issue = "Dosya çok büyük."; return }
+            var s = try Self.decoder().decode(Session.self, from: Data(contentsOf: url))
+            // The id becomes a file name.
+            let safe = !s.id.isEmpty && s.id.count <= 64
+                && s.id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+            guard safe, !s.rows.isEmpty, s.rows.allSatisfy({ $0.t.isFinite && $0.t >= 0 && $0.t <= s.duration + 1 }),
+                  s.duration.isFinite else { issue = "Bu bir Pulse kaydı değil."; return }
+            guard !(sessions + trash).contains(where: { $0.id == s.id }), current?.id != s.id else {
+                issue = "Bu kayıt zaten var."
+                return
+            }
+            var lines = Data()
+            for row in s.rows {
+                lines.append(try Self.encoder().encode(row))
+                lines.append(10)
+            }
+            try lines.write(to: Self.rows(s.id), options: .atomic)
+            s.deleted = nil
+            s.reason = s.reason ?? "İçe aktarıldı"
+            s.stats = Report(s).brief
+            try save(s)
+            s.rows = []
+            sessions.append(s)
+            sessions.sort { $0.date > $1.date }
+        } catch { issue = "Dosya okunamadı. Pulse’tan alınmış bir JSON seçin." }
     }
 
     private static var device: String {

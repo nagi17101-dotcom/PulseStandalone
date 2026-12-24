@@ -35,6 +35,7 @@ final class PictureInPicture: NSObject, ObservableObject,
     var onStop: (() -> Void)?
     @Published private(set) var presenting = false
     @Published private(set) var issue = ""
+    var active: Bool { controller?.isPictureInPictureActive == true }
     var supported: Bool { controller != nil }
 
     override init() {

@@ -10,6 +10,8 @@ struct PulseApp: App {
             TabView(selection: $model.tab) {
                 Dashboard(model: model, hud: model.hud, recorder: model.recorder)
                     .tabItem { Label("Canlı", systemImage: "waveform.path.ecg") }.tag(0)
+                Games(model: model)
+                    .tabItem { Label("Oyunlar", systemImage: "gamecontroller") }.tag(3)
                 Reports(recorder: model.recorder)
                     .tabItem { Label("Raporlar", systemImage: "chart.xyaxis.line") }.tag(2)
             }

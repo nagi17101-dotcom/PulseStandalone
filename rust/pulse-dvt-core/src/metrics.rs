@@ -1,6 +1,13 @@
 use super::{PulseSnapshot, Result, Shared, hand_over, power, update};
 use std::{collections::VecDeque, time::{Duration, Instant}};
 
+// The panel holds a frame for whole refresh slots. Event times carry about 0.2 ms of
+// scheduling noise around them, which would otherwise be counted as jitter.
+// 240 Hz slots cover every ProMotion rate, including 80 Hz.
+const SLOT: f64 = 1000.0 / 240.0;
+
+pub fn on_screen(ms: f64) -> f64 { (ms / SLOT).round().max(1.0) * SLOT }
+
 #[derive(Default)]
 pub struct Frames {
     last: Option<u64>,
@@ -45,9 +52,9 @@ impl Frames {
     }
 
     pub fn apply(&self, s: &mut PulseSnapshot) {
-        let mut sorted: Vec<_> = self.samples.iter().copied().collect();
+        let mut sorted: Vec<_> = self.samples.iter().map(|&ms| on_screen(ms)).collect();
         if sorted.is_empty() { return; }
-        let mean = self.total / sorted.len() as f64;
+        let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
         let mut span = 0.0;
         let mut count = 0;
         for ms in self.samples.iter().rev() {
@@ -57,8 +64,11 @@ impl Frames {
         }
         s.fps = count as f64 * 1000.0 / span;
         s.frame_ms = *self.samples.back().unwrap();
-        s.jitter = (sorted.iter().map(|ms| (ms - mean).powi(2)).sum::<f64>()
-            / sorted.len() as f64).sqrt();
+        // Mean change between neighbours, percent of the mean. Same formula as the report.
+        s.jitter = if sorted.len() < 2 { f64::NAN } else {
+            100.0 * sorted.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>()
+                / (sorted.len() - 1) as f64 / mean
+        };
         sorted.sort_unstable_by(|a, b| b.total_cmp(a));
         let low = |pct: usize| {
             if sorted.len() * pct < 100 { return f64::NAN; }
@@ -147,15 +157,15 @@ mod tests {
     fn tail_and_window() {
         let mut f = Frames::default();
         let mut s = PulseSnapshot::default();
-        for _ in 0..99 { f.push(10.0); }
-        f.push(30.0);
+        for _ in 0..99 { f.push(12.7); }
+        f.push(49.8);
         f.apply(&mut s);
-        assert!((s.low1 - 1000.0 / 30.0).abs() < 1e-8);
-        assert!((s.low5 - 5000.0 / 70.0).abs() < 1e-8);
-        assert!((s.jitter - 3.96f64.sqrt()).abs() < 1e-8);
-        for _ in 0..1000 { f.push(10.0); }
+        assert!((s.low1 - 20.0).abs() < 1e-8);
+        assert!((s.low5 - 50.0).abs() < 1e-8);
+        assert!((s.jitter - 100.0 * 37.5 / 99.0 / 12.875).abs() < 1e-8);
+        for n in 0..1000 { f.push(if n % 2 == 0 { 16.4 } else { 16.9 }); }
         f.apply(&mut s);
-        assert_eq!((s.fps, s.low1, s.jitter), (100.0, 100.0, 0.0));
+        assert!((s.low1 - 60.0).abs() < 1e-8 && s.jitter.abs() < 1e-8);
     }
     #[test]
     fn kd_records() {

@@ -47,15 +47,21 @@ struct Dashboard: View {
                                 .buttonStyle(.bordered).font(.caption.bold())
                         }
                     }
-                    Sparkline(points: model.history, milliseconds: showMS && s.source != 2, tint: accent)
+                    Sparkline(values: showMS && s.source != 2 ? model.recent : model.history.map(\.fps),
+                              milliseconds: showMS && s.source != 2, tint: accent)
                         .frame(height: 88)
                     HStack {
                         metric("%1 LOW", s.low1.reading())
                         metric("%5 LOW", s.low5.reading())
-                        metric("JITTER", s.jitter.reading(2) + " ms")
+                        metric("JITTER", "%" + s.jitter.reading(2))
                     }
-                    if s.source == 2 {
-                        Text("Yalnızca toplu FPS mevcut. Kare süreleri alınamadı.")
+                    Toggle("Tekil kare modu", isOn: $model.singleFrames).font(.subheadline.bold())
+                        .disabled(recorder.elapsed != nil || model.mock)
+                    if !model.singleFrames {
+                        Text("Saniyede bir ortalama FPS alınır. Kare süresi, Low ve jitter ölçülmez.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if s.source == 2 {
+                        Text("Kare akışı şu an alınamıyor, ortalama FPS gösteriliyor. 30 sn sonra yeniden denenir.")
                             .font(.footnote).foregroundStyle(.orange)
                     } else if s.source == 1 || s.source == 3 {
                         Text("Son kare \(s.frame_ms.reading(2)) ms  ·  Low ve jitter son 10 sn")
@@ -91,11 +97,15 @@ struct Dashboard: View {
                         } else {
                             Text("Kaydı başlat, PiP’i aç, oyuna gir.").font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            Button("Kaydı başlat") { recorder.start() }
+                            Button("Kaydı başlat") { recorder.start(singleFrames: model.singleFrames) }
                                 .buttonStyle(.bordered).disabled(!model.running || s.source == 0)
                         }
                     }
                     if !recorder.issue.isEmpty { Text(recorder.issue).font(.footnote).foregroundStyle(.orange) }
+                    if let name = model.launching { Label("\(name) açılıyor", systemImage: "gamecontroller").font(.footnote) }
+                    if !model.launchIssue.isEmpty {
+                        Text(model.launchIssue).font(.footnote).foregroundStyle(.orange)
+                    }
                     if !hud.issue.isEmpty {
                         Text(hud.issue).font(.footnote).foregroundStyle(.orange)
                     }
@@ -208,13 +218,13 @@ private struct CoreBars: View {
 }
 
 private struct Sparkline: View {
-    let points: [Point]
+    let values: [Double]
     let milliseconds: Bool
     let tint: Color
 
     var body: some View {
         Canvas { context, size in
-            let values = points.map { milliseconds ? $0.ms : $0.fps }.filter { $0.isFinite }
+            let values = values.filter(\.isFinite)
             let top = max(milliseconds ? 20 : 60, (values.max() ?? 0) * 1.08)
             var grid = Path()
             for n in 0...3 {

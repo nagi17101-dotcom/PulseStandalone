@@ -1,3 +1,4 @@
+mod apps;
 mod dtx;
 mod load;
 mod metrics;
@@ -10,7 +11,7 @@ use std::{
     collections::VecDeque,
     ffi::{CStr, c_char},
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::Instant,
 };
 use tokio::sync::oneshot;
@@ -122,6 +123,10 @@ struct State {
     updated: Option<Instant>,
     frames: VecDeque<f64>,
     tcp_error: Option<String>,
+    apps: Option<String>,
+    request: Option<(String, bool)>,
+    // 0 none, 1 waiting, 2 started, -1 failed.
+    launch: i32,
 }
 type Shared = Arc<Mutex<State>>;
 type Result<T> = std::result::Result<T, i32>;
@@ -140,6 +145,9 @@ fn hand_over(state: &Shared, fresh: &mut Vec<f64>) {
     let excess = s.frames.len().saturating_sub(4096);
     s.frames.drain(..excess);
 }
+
+static SINGLE: AtomicBool = AtomicBool::new(true);
+fn single_frames() -> bool { SINGLE.load(Ordering::Relaxed) }
 
 struct Session {
     state: Shared,
@@ -253,6 +261,30 @@ pub unsafe extern "C" fn pulse_tcp_error(buffer: *mut c_char, capacity: usize) {
 pub unsafe extern "C" fn pulse_app_name(buffer: *mut c_char, capacity: usize) {
     unsafe { copy_text(buffer, capacity, |s| s.app.as_deref()) }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_apps(buffer: *mut c_char, capacity: usize) {
+    unsafe { copy_text(buffer, capacity, |s| s.apps.as_deref()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_launch(bundle: *const c_char, metal_hud: bool) {
+    let Ok(bundle) = (unsafe { string(bundle) }) else { return };
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = guard.as_ref() else { return };
+    let mut state = session.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.request = Some((bundle, metal_hud));
+    state.launch = 1;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pulse_launch_status() -> i32 {
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map_or(0, |s| s.state.lock().unwrap_or_else(|e| e.into_inner()).launch)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pulse_single_frames(enabled: bool) { SINGLE.store(enabled, Ordering::Relaxed); }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pulse_frames(buffer: *mut f64, capacity: usize) -> usize {

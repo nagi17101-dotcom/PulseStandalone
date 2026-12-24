@@ -1,9 +1,10 @@
-use crate::{Result, Shared, dtx, load, power::{Heat, Live, details, features}, update};
+use crate::{Result, Shared, apps, dtx, load, power::{Heat, Live, details, features}, update};
 use idevice::{
     IdeviceError, ReadWrite, RsdService,
     diagnostics_relay::DiagnosticsRelayClient,
     dvt::{graphics::GraphicsClient, remote_server::RemoteServerClient},
     heartbeat::HeartbeatClient,
+    installation_proxy::InstallationProxyClient,
     remote_pairing::{RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native},
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
@@ -201,6 +202,48 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
     }
 }
 
+async fn monitor(state: &Shared, adapter: &mut AdapterHandle, rsd: &mut RsdHandshake, port: u16,
+                 archive: Vec<u8>, scale: f64) -> Result<()> {
+    loop {
+        // After a fault, use averages for a while and then try single frames again.
+        let mut again = Instant::now();
+        let mut warning = 0;
+        if crate::single_frames() {
+            let stream = limit(501, async { adapter.connect(port).await.map_err(|_| 502) }).await?;
+            if let Err(code) = dtx::trace(stream, state, archive.clone(), scale).await {
+                warning = code;
+                again += Duration::from_secs(30);
+            }
+        }
+        update(state, |s| {
+            s.warning = warning;
+            s.stage = 6;
+            s.source = 0;
+            s.low1 = f64::NAN;
+            s.low5 = f64::NAN;
+            s.jitter = f64::NAN;
+            s.frame_ms = f64::NAN;
+        });
+        let mut client: RemoteServerClient<Socket> = limit(501, async {
+            RemoteServerClient::connect_rsd(adapter, rsd).await.map_err(|_| 502)
+        }).await?;
+        let mut graphics = timeout(Duration::from_secs(8), GraphicsClient::new(&mut client))
+            .await.map_err(|_| 501)?.map_err(|_| 503)?;
+        limit(501, async { graphics.start_sampling(0.25).await.map_err(|_| 504) }).await?;
+        while !crate::single_frames() || Instant::now() < again {
+            let tick = limit(505, async { graphics.sample().await.map_err(|_| 506) }).await?;
+            if tick.fps.is_finite() && (0.0..=500.0).contains(&tick.fps) {
+                update(state, |s| {
+                    s.stage = 7;
+                    s.source = 2;
+                    s.fps = tick.fps;
+                    s.sequence += 1;
+                });
+            }
+        }
+    }
+}
+
 pub async fn run(state: &Shared, mut record: RpPairingFile, addr: SocketAddr,
                  archive: Vec<u8>, scale: f64) -> Result<()> {
     update(state, |s| s.stage = 2);
@@ -219,41 +262,12 @@ pub async fn run(state: &Shared, mut record: RpPairingFile, addr: SocketAddr,
     let pulse = optional::<HeartbeatClient>(&mut adapter, &mut rsd).await;
     let relay = optional::<DiagnosticsRelayClient>(&mut adapter, &mut rsd).await;
     let gauges = timeout(Duration::from_secs(5), adapter.connect(dvt_port)).await.ok().and_then(|r| r.ok());
+    let control = timeout(Duration::from_secs(5), adapter.connect(dvt_port)).await.ok().and_then(|r| r.ok());
+    let installed = optional::<InstallationProxyClient>(&mut adapter, &mut rsd).await;
     update(state, |s| s.stage = 6);
-    let monitoring = async {
-        let stream = limit(501, async { adapter.connect(dvt_port).await.map_err(|_| 502) }).await?;
-        let warning = match dtx::trace(stream, state, archive, scale).await {
-            Ok(()) => return Ok(()),
-            Err(code) => code,
-        };
-        update(state, |s| {
-            s.warning = warning;
-            s.stage = 6;
-            s.source = 0;
-            s.low1 = f64::NAN;
-            s.low5 = f64::NAN;
-            s.jitter = f64::NAN;
-            s.frame_ms = f64::NAN;
-        });
-        let mut client: RemoteServerClient<Socket> = limit(501, async {
-            RemoteServerClient::connect_rsd(&mut adapter, &mut rsd).await.map_err(|_| 502)
-        }).await?;
-        let mut graphics = timeout(Duration::from_secs(8), GraphicsClient::new(&mut client))
-            .await.map_err(|_| 501)?.map_err(|_| 503)?;
-        limit(501, async { graphics.start_sampling(0.25).await.map_err(|_| 504) }).await?;
-        loop {
-            let tick = limit(505, async { graphics.sample().await.map_err(|_| 506) }).await?;
-            if tick.fps.is_finite() && (0.0..=500.0).contains(&tick.fps) {
-                update(state, |s| {
-                    s.stage = 7;
-                    s.source = 2;
-                    s.fps = tick.fps;
-                    s.sequence += 1;
-                });
-            }
-        }
-    };
-    let side = async { tokio::join!(battery(state, relay), heartbeat(pulse), load::follow(gauges, state)) };
+    let monitoring = monitor(state, &mut adapter, &mut rsd, dvt_port, archive, scale);
+    let side = async { tokio::join!(battery(state, relay), heartbeat(pulse), load::follow(gauges, state),
+        apps::list(installed, state), apps::launcher(control, state)) };
     tokio::pin!(monitoring);
     tokio::select! {
         result = &mut monitoring => result,

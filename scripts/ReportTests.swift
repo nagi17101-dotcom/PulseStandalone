@@ -43,6 +43,26 @@ enum ReportTests {
         let empty = Report(Session(id: "y", name: "", date: Date()))
         precondition(empty.ms == nil && empty.fps.mean == nil && empty.duration == 0)
 
+        // Noise around the refresh slots is not jitter. A long frame is one jank.
+        var steady = Session(id: "z", name: "", date: Date())
+        for i in 0..<100 {
+            var row = Row()
+            row.t = Double(i)
+            row.fps = 60
+            row.tapStatus = "ok"
+            row.tapMs = (0..<60).map { $0 % 2 == 0 ? 16.4 : 16.9 }
+            steady.rows.append(row)
+        }
+        steady.duration = 100
+        var r = Report(steady)
+        precondition(r.screenJitter! < 1e-9 && r.jitter! > 2 && abs(r.screenLow! - 60) < 1e-9 && r.janks == 0)
+        steady.rows[50].tapMs![10] = 100.3
+        r = Report(steady)
+        precondition(r.janks == 1 && r.bigJanks == 0 && r.slowest?.v == 100.3)
+        steady.rows[50].tapMs![10] = 133.1
+        r = Report(steady)
+        precondition(r.bigJanks == 1 && r.stutter! > 0.1 && r.stutter! < 0.2)
+
         // A file must survive a round trip, also without optional keys.
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         encoder.dateEncodingStrategy = .iso8601
