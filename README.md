@@ -16,7 +16,8 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 - Cihaz içi ölçüm varsayımıyla Mach zaman tabanı yerel iPhone'dan alınır. Başka bir cihazı hedeflemeyin. CoreProfile ölçümü birleşik ekran olaylarını kapsar. Belirli bir oyunun GPU sunumları veya yalnız o işlemin kareleri olarak yorumlanmamalıdır. PiP içeriği de ekran kompozisyonunu etkileyebilir.
 - Eşleştirme kaydı hassas anahtarlar içerir. Yalnızca güvenilir kaydı ve yerel uç noktayı kullanın. Uygulama en çok 1 MiB XML veya ikili plist kabul eder. HostID ve SystemBUID biçimi, sertifikaların ayrıştırılması ve host anahtarı kontrol edilir. Dosyada UDID varsa denetlenir. Eksikse TLS sonrası cihazdan alınır. Eşleştirme güveni, kayıtlı cihaz sertifikasının birebir eşleşmesi ve rustls'in TLS imza doğrulamasına dayanır. Kök sertifika biçim kontrolünden geçer. Kök özel anahtarı kullanılmaz.
 - Kayıt `Documents/Pulse.mobiledevicepairing` konumunda tam dosya koruması ve yedekleme dışlama işaretiyle saklanır. Yeni kayıt doğrulanmadan eskisi değiştirilmez. **Kaydı sil** yalnızca Pulse içindeki kopyayı kaldırır. IP ve port UserDefaults'ta kalır. Ölçümler bellektedir.
-- Apple'ın yerel ağ gizliliği belirli bir bağlantı denemesi üzerinden değerlendirilir. Başarılı bir loopback veya VPN bağlantısı tüm yerel ağ için izin verildiğini kanıtlamaz. E201 yalnızca Network.framework açıkça `localNetworkDenied` bildirirse gösterilir.
+- Pulse, TCP bağlantısından önce ön planda kısa bir Bonjour araması yapar. İzin penceresini iOS yönetir. Önceden verilen karar için pencere tekrar açılmayabilir. Bonjour engellense bile tünel veya loopback çalışabileceğinden Rust girilen hedefi dener. Bonjour sonuçlarından otomatik hedef seçilmez.
+- IP ve port alanları kenar boşluklarından ve görünmez biçimlendirme işaretlerinden arındırılır. `62.078` portu `62078` olarak kaydedilir. IPv6 hedefi `[::1]:62078` biçiminde gösterilir. `127.0.0.1` ve `::1` kabul edilir. Bu adreslerde bir servisin dinlemesi gerekir.
 - PiP, iOS'un yönettiği oynatma penceresidir. Sistem veya diğer uygulamalar PiP'yi durdurabilir. Arka planda yürütme ve her oyunun üzerinde sürekli görünme garantisi yoktur. `UIBackgroundModes` içinde yalnızca PiP için `audio` bulunur. Ses oturumu diğer seslerle karışır, sahte sessiz ses oynatılmaz. PiP kapalıyken arka plana geçen Pulse ölçümü durdurur. Uygulama tekrar açıldığında yeni oturum başlatın.
 
 ## Ölçüm yöntemi
@@ -46,7 +47,7 @@ Doğrudan bağımlılıklar `idevice =0.1.68`, `plist =1.8.0`, `tokio =1.49.0`, 
 | `project.yml` | Tek iPhone hedefi, statik XCFramework ve C başlığı arama yolu |
 | `rust/pulse-dvt-core/src/lib.rs` | C ABI, iptal edilebilir oturum ve anlık durum |
 | `pairing.rs`, `transport.rs`, `dtx.rs`, `metrics.rs` | Eşleştirme, servisler, DTX çerçeveleri ve ölçümler |
-| `rust/pulse-dvt-core/include/PulseDVT.h` | Beş işlev, sabit genişlikli 96 baytlık PulseSnapshot |
+| `rust/pulse-dvt-core/include/PulseDVT.h` | Altı işlev, sabit genişlikli 96 baytlık PulseSnapshot |
 | `ios/PulseApp/` | SwiftUI, içe aktarma, tanılama, PiP, bridging header ve plist dosyaları |
 | `scripts/build-core.sh` | Cargo testleri, iOS ARM64, sembol ve başlık doğrulama |
 | `scripts/verify.py sources` | Plist ve FFI sözleşmesi ile uygulama simgesi üretimi |
@@ -59,7 +60,7 @@ Xcode projesi, simge kataloğu ve XCFramework CI sırasında üretilir. Paket ç
 | Kod | Anlam |
 | --- | --- |
 | E100–106 | Dosya erişimi, boyutu, plist, kimlikler, UDID, sertifikalar, host anahtarı |
-| E200, E201, E203, E204 | IP/port biçimi, yerel ağ engeli, TCP hatası, zaman aşımı |
+| E200, E201, E203, E204 | Geçersiz IP/port, TCP erişim izni hatası, TCP bağlantı hatası, zaman aşımı |
 | E300–307 | Lockdown zaman aşımı, yanıt biçimi, ret, TLS, sertifika uyuşmazlığı, HostID reddi, kilit, cihaz kimliği |
 | E400, E402–405 | Proxy zaman aşımı, servis başlatma, dinamik port, tünel anlaşması, TCP adaptörü |
 | E410–413 | RSD zaman aşımı, port, RemoteXPC, eksik dtservicehub |
@@ -69,7 +70,11 @@ Xcode projesi, simge kataloğu ve XCFramework CI sırasında üretilir. Paket ç
 
 `source` değerleri sırasıyla 0 kapalı, 1 ham DVT, 2 toplu Graphics, 3 Mock. `power` değerleri −1 erişilemiyor, 0 bekleniyor, 1 gerçek, 2 Mock. Ölçülmemiş sayılar NaN'dır. `warning` ham kanalın kapanma nedenini, `detail` varsa Rust TCP hatasının errno değerini taşır.
 
+TCP hatalarında hedef, Rust hata türü ve mevcutsa işletim sisteminin sayısal ve simgesel errno değeri Tanılama bölümünde gösterilir. Uygulamanın 9 saniyelik süresi dolarsa işletim sistemi errno üretmemiş olabilir. Bu durum sistemden gelen ETIMEDOUT hatasından ayrı gösterilir.
+
 ## Cihazda kabul testi
+
+- Türkçe klavyeyle portu değiştirip klavyeyi kapatmadan teste dokunun. `62.078` ve `62078` için aynı hedefi doğrulayın. İzin penceresi açıksa yanıt vermeden bekleyip TCP süresinin bu sırada dolmadığını kontrol edin.
 
 - Mock açıkken 30 saniye izleyin. Düşük yüzdelikleri, grafik geçişini, PiP başlatma/durdurmayı ve ses karışımını sınayın.
 - Sağlam kayıt varken hatalı dosya seçin. Sağlam kopyanın korunduğunu doğrulayın. Ulaşılamayan port ve reddedilen ağ izninin farklı tanılar verdiğini kontrol edin.
