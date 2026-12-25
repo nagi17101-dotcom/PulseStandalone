@@ -12,6 +12,7 @@ struct Point: Identifiable {
 final class Telemetry: ObservableObject {
     let hud = PictureInPicture()
     let recorder = Recorder()
+    let calibrator = Calibrator()
     @Published var tab = 0
     @Published var setup = false
     @Published private(set) var appName = ""

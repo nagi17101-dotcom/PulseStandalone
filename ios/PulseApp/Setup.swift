@@ -22,6 +22,7 @@ struct Setup: View {
                 } footer: {
                     Text("Kare ve güç verilerini çevrimdışı üretir. Pil ve termal durum cihazdan okunur.")
                 }
+                CalibrationSection(model: model, calibrator: model.calibrator)
                 Section {
                     Button { importing = true } label: {
                         Label(model.paired ? "Kaydı değiştir" : "Pairing dosyası seç", systemImage: "doc.badge.plus")

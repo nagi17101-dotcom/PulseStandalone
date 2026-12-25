@@ -135,7 +135,8 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
     };
     let classes = ["IOPMPowerSource", "AppleSmartBattery"];
     let mut class = 0;
-    let mut live = Live::new();
+    let mut start = start_weights();
+    let mut live = Live::new(start);
     let mut heat = None;
     let mut chip = Heat::default();
     let mut last = Instant::now();
@@ -145,11 +146,20 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
     let mut changed = Instant::now() - Duration::from_secs(15);
     let mut asked = changed;
     loop {
+        if start_weights() != start {
+            start = start_weights();
+            live = Live::new(start);
+        }
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            let load = features(&s.sample);
+            s.calibration.second(load);
+        }
         if !due(changed.elapsed().as_secs(), asked.elapsed().as_secs()) {
             update(state, |s| {
                 let load = features(s);
                 s.live_w = if external { f64::NAN } else { live.step(load, watts).unwrap_or(f64::NAN) };
-                details(s, load, &mut chip, last.elapsed().as_secs_f64());
+                details(s, load, &start, &mut chip, last.elapsed().as_secs_f64());
                 last = Instant::now();
             });
             sleep(Duration::from_secs(1)).await;
@@ -178,11 +188,13 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
         turn = turn.wrapping_add(1);
         external = flag(&d, "ExternalConnected") || flag(&d, "IsCharging");
         let system = system_load(&d);
-        if external { live = Live::new(); }
+        if external { live = Live::new(start); }
+        let mut fresh = false;
         update(state, |s| {
             // The gauge refreshes about every 20 s. Count real changes only.
             if (v, i) != (s.volts, s.amps) {
                 s.readings += 1;
+                fresh = true;
                 changed = Instant::now();
             }
             s.battery_c = heat.unwrap_or(f64::NAN);
@@ -199,9 +211,12 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
                 live.step(load, watts).unwrap_or(f64::NAN)
             };
             s.live_error = live.error();
-            details(s, load, &mut chip, last.elapsed().as_secs_f64());
+            details(s, load, &start, &mut chip, last.elapsed().as_secs_f64());
             last = Instant::now();
         });
+        if fresh && !external {
+            state.lock().unwrap_or_else(|e| e.into_inner()).calibration.reading(watts);
+        }
         sleep(Duration::from_secs(1)).await;
     }
 }

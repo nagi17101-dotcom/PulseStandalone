@@ -36,6 +36,14 @@ void pulse_tcp_error(char *buffer, size_t capacity);
 void pulse_app_name(char *buffer, size_t capacity);
 // Move the frame times (ms) that arrived since the last call. Returns their number.
 size_t pulse_frames(double *buffer, size_t capacity);
+// Power calibration. Steps: 1 idle (starts over), 2 CPU load, 3 GPU load, 0 none. Then the
+// number of settled gauge readings in this step, and three watts (everything else, CPU and GPU
+// at full load). Returns 1 when the readings fit.
+void pulse_calibrate(int32_t step);
+int32_t pulse_calibration_count(void);
+int32_t pulse_calibration(double *watts);
+// Use these three watts to split the total. NULL restores the built-in figures.
+void pulse_set_powers(const double *watts);
 // true: every frame from the event stream. false: one average FPS from DVT Graphics.
 void pulse_single_frames(bool enabled);
 // One user app per line: bundle, name and 1 for games, separated by tabs. Empty until listed.

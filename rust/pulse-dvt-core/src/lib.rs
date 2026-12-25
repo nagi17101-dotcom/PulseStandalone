@@ -136,6 +136,7 @@ struct State {
     // See pulse_game_status.
     game: i32,
     game_at: Option<Instant>,
+    calibration: power::Calibration,
 }
 type Shared = Arc<Mutex<State>>;
 type Result<T> = std::result::Result<T, i32>;
@@ -331,6 +332,35 @@ pub extern "C" fn pulse_launch_status() -> i32 {
 pub extern "C" fn pulse_game_status() -> i32 {
     let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     guard.as_ref().map_or(0, |s| s.state.lock().unwrap_or_else(|e| e.into_inner()).game)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pulse_calibrate(step: i32) {
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = guard.as_ref() else { return };
+    session.state.lock().unwrap_or_else(|e| e.into_inner()).calibration.begin(step);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pulse_calibration_count() -> i32 {
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map_or(0, |s| s.state.lock().unwrap_or_else(|e| e.into_inner()).calibration.count())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_calibration(watts: *mut f64) -> i32 {
+    if watts.is_null() { return 0; }
+    let guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let found = guard.as_ref()
+        .and_then(|s| s.state.lock().unwrap_or_else(|e| e.into_inner()).calibration.solve());
+    let Some(found) = found else { return 0 };
+    unsafe { std::ptr::copy_nonoverlapping(found.as_ptr(), watts, 3) };
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pulse_set_powers(watts: *const f64) {
+    power::set_measured(if watts.is_null() { None } else { Some(unsafe { *watts.cast::<[f64; 3]>() }) });
 }
 
 #[unsafe(no_mangle)]

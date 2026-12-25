@@ -1,10 +1,10 @@
 //! Live estimate of the phone's power between two slow gauge readings.
 //! An estimate from load, corrected by every reading. It is not a power sensor.
 use crate::PulseSnapshot;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Mutex, time::Instant};
 
 const N: usize = 5;
-type Row = [f64; N];
+pub type Row = [f64; N];
 
 // A19 Pro (iPhone18,1) clock and voltage states in MHz and mV.
 const E: [(f64, f64); 7] = [(816., 615.), (1116., 640.), (1404., 660.), (1704., 675.),
@@ -23,6 +23,84 @@ const G: [(f64, f64); 13] = [(338., 580.), (486., 610.), (636., 645.), (796., 68
 const START: Row = [0.6, 1.48, 3.12, 4.0, 0.4];
 const DOUBT: Row = [0.1, 2.0, 2.0, 2.0, 2.0];
 const WINDOW: usize = 5;
+
+// Watts measured on this phone: everything else, all cores and the GPU at full load.
+static MEASURED: Mutex<Option<[f64; 3]>> = Mutex::new(None);
+
+pub fn set_measured(watts: Option<[f64; 3]>) {
+    *MEASURED.lock().unwrap_or_else(|e| e.into_inner()) = watts.filter(plausible);
+}
+
+fn plausible(w: &[f64; 3]) -> bool {
+    (0.2..=6.0).contains(&w[0]) && (0.5..=25.0).contains(&w[1]) && (0.5..=25.0).contains(&w[2])
+}
+
+fn weights(measured: Option<[f64; 3]>) -> Row {
+    let Some([base, cpu, gpu]) = measured else { return START };
+    let (c, g) = (cpu / (START[1] + START[2]), gpu / START[3]);
+    [base, c * START[1], c * START[2], g * START[3], g * START[4]]
+}
+
+pub fn start_weights() -> Row { weights(*MEASURED.lock().unwrap_or_else(|e| e.into_inner())) }
+
+/// Gauge readings under a steady load: step 1 idle, 2 CPU, 3 GPU.
+#[derive(Default)]
+pub struct Calibration {
+    step: i32,
+    began: Option<Instant>,
+    window: VecDeque<Row>,
+    points: Vec<(i32, Row, f64)>,
+}
+
+impl Calibration {
+    pub fn begin(&mut self, step: i32) {
+        if step == 1 { self.points.clear(); }
+        self.step = step;
+        self.began = Some(Instant::now());
+        self.window.clear();
+    }
+
+    pub fn second(&mut self, load: Option<Row>) {
+        if self.step == 0 { return; }
+        let Some(load) = load else { return self.window.clear() };
+        self.window.push_back(load);
+        if self.window.len() > 20 { self.window.pop_front(); }
+    }
+
+    pub fn reading(&mut self, watts: f64) {
+        // A reading may describe the 20 s before it. Skip those that reach into the last step.
+        let settled = self.began.is_some_and(|t| t.elapsed().as_secs() >= 35);
+        if self.step == 0 || !settled || self.window.len() < 12 || !watts.is_finite() { return; }
+        let count = self.window.len() as f64;
+        let mean = std::array::from_fn(|i| self.window.iter().map(|r| r[i]).sum::<f64>() / count);
+        self.points.push((self.step, mean, watts));
+    }
+
+    pub fn count(&self) -> i32 { self.points.iter().filter(|p| p.0 == self.step).count() as i32 }
+
+    /// Least squares for the three watts. Every step also carries a little of the other loads.
+    pub fn solve(&self) -> Option<[f64; 3]> {
+        if (1..=3).any(|step| self.points.iter().filter(|p| p.0 == step).count() < 2) { return None; }
+        let mut m = [[0.0; 4]; 3];
+        for (_, x, w) in &self.points {
+            let row = [1.0, (START[1] * x[1] + START[2] * x[2]) / (START[1] + START[2]),
+                       x[3] + START[4] / START[3] * x[4], *w];
+            for i in 0..3 { for j in 0..4 { m[i][j] += row[i] * row[j]; } }
+        }
+        for i in 0..3 {
+            let pivot = (i..3).max_by(|&a, &b| m[a][i].abs().total_cmp(&m[b][i].abs()))?;
+            m.swap(i, pivot);
+            if m[i][i].abs() < 1e-6 { return None; }
+            for j in 0..3 {
+                if j == i { continue; }
+                let f = m[j][i] / m[i][i];
+                for k in 0..4 { m[j][k] -= f * m[i][k]; }
+            }
+        }
+        let watts = std::array::from_fn(|i| m[i][3] / m[i][i]);
+        plausible(&watts).then_some(watts)
+    }
+}
 
 // Dynamic power follows f * V^2. The clock itself is not visible, so assume it from the load.
 fn state(table: &[(f64, f64)], load: f64) -> (f64, f64) {
@@ -69,7 +147,7 @@ impl Heat {
 }
 
 /// Fill the estimated clocks, component watts and temperatures. None of them has a sensor.
-pub fn details(s: &mut PulseSnapshot, load: Option<Row>, heat: &mut Heat, seconds: f64) {
+pub fn details(s: &mut PulseSnapshot, load: Option<Row>, start: &Row, heat: &mut Heat, seconds: f64) {
     let Some(x) = load else {
         *heat = Heat::default();
         s.clear_details();
@@ -79,11 +157,12 @@ pub fn details(s: &mut PulseSnapshot, load: Option<Row>, heat: &mut Heat, second
     s.e_mhz = state(&E, peak(&c[..4])).0;
     s.p_mhz = state(&P, peak(&c[4..])).0;
     s.gpu_mhz = state(&G, s.gpu / 100.0).0;
-    // Split by the fixed full-load figures. Learned weights fit the total, not each part.
-    let mut parts = [START[1] * x[1], START[2] * x[2], START[3] * x[3] + START[4] * x[4]];
+    // Split by the full-load figures. Learned weights fit the total, not each part.
+    let mut parts = [start[1] * x[1], start[2] * x[2], start[3] * x[3] + start[4] * x[4]];
     let sum: f64 = parts.iter().sum();
     if s.live_w.is_finite() && sum > 0.0 {
-        let share = (s.live_w - START[0]).max(0.0) / sum;
+        // Far more than the load explains comes from elsewhere, such as the screen or the radio.
+        let share = (s.live_w / (start[0] + sum)).min(1.5);
         parts = parts.map(|w| w * share);
         [s.e_w, s.p_w, s.gpu_w] = parts;
     } else {
@@ -107,10 +186,10 @@ pub struct Live {
 }
 
 impl Live {
-    pub fn new() -> Self {
+    pub fn new(start: Row) -> Self {
         let mut doubt = [[0.0; N]; N];
         for i in 0..N { doubt[i][i] = DOUBT[i]; }
-        Self { weights: START, doubt, window: VecDeque::new(), seen: None, offset: 0.0,
+        Self { weights: start, doubt, window: VecDeque::new(), seen: None, offset: 0.0,
                reading: None, errors: VecDeque::new() }
     }
 
@@ -177,7 +256,7 @@ mod tests {
     // Reference values come from the Python version that was scored on real recordings.
     #[test]
     fn matches_reference() {
-        let mut live = Live::new();
+        let mut live = Live::new(START);
         let mut out = vec![];
         for t in 0..60 {
             let time = t as f64;
@@ -200,7 +279,7 @@ mod tests {
     fn follows_load_between_readings() {
         let idle = features(&sample([5.0; 6], 5.0, 2.0));
         let busy = features(&sample([80.0; 6], 95.0, 50.0));
-        let mut live = Live::new();
+        let mut live = Live::new(START);
         for _ in 0..10 { live.step(idle, 1.2); }
         let before = live.step(idle, 1.2).unwrap();
         assert!((before - 1.2).abs() < 0.05);
@@ -211,21 +290,51 @@ mod tests {
 
     #[test]
     fn details_share_the_live_total() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
         let mut s = sample([50.0, 50.0, 50.0, 50.0, 100.0, 20.0], 100.0, 50.0);
         s.live_w = 6.6;
         s.battery_c = 30.0;
         let mut heat = Heat::default();
         let load = features(&s);
-        for _ in 0..600 { details(&mut s, load, &mut heat, 1.0); }
-        assert!((s.e_w + s.p_w + s.gpu_w - 6.0).abs() < 1e-9);
+        let x = load.unwrap();
+        let sum = dot(&x, &START) - START[0];
+        s.live_w = 100.0;
+        details(&mut s, load, &START, &mut heat, 1.0);
+        near(s.e_w + s.p_w + s.gpu_w, 1.5 * sum);
+        s.live_w = 1.1 * (START[0] + sum);
+        heat = Heat::default();
+        for _ in 0..600 { details(&mut s, load, &START, &mut heat, 1.0); }
+        near(s.e_w + s.p_w + s.gpu_w, 1.1 * sum);
+        let shared = 2.0 * 1.1 * sum;
         assert_eq!((s.p_mhz, s.gpu_mhz), (4260.0, 1620.0));
-        assert!((s.cpu_c - (30.0 + 12.0 + 2.0 * (s.e_w + s.p_w))).abs() < 1e-6);
-        assert!((s.gpu_c - (30.0 + 12.0 + 2.0 * s.gpu_w)).abs() < 1e-6);
+        assert!((s.cpu_c - (30.0 + shared + 2.0 * (s.e_w + s.p_w))).abs() < 1e-6);
+        assert!((s.gpu_c - (30.0 + shared + 2.0 * s.gpu_w)).abs() < 1e-6);
         s.live_w = f64::NAN;
-        details(&mut s, load, &mut heat, 1.0);
+        details(&mut s, load, &START, &mut heat, 1.0);
         assert!(s.gpu_w.is_nan() && s.cpu_c.is_finite());
-        details(&mut s, None, &mut heat, 1.0);
+        details(&mut s, None, &START, &mut heat, 1.0);
         assert!(s.cpu_c.is_nan() && s.e_mhz.is_nan());
+    }
+
+    #[test]
+    fn calibration_finds_each_part() {
+        let truth = [1.8, 9.0, 7.5];
+        let mut c = Calibration::default();
+        assert!(c.solve().is_none());
+        for (step, load) in [(1, sample([6.0; 6], 4.0, 2.0)), (2, sample([98.0; 6], 5.0, 2.0)),
+                             (3, sample([12.0; 6], 97.0, 1.0))] {
+            let x = features(&load).unwrap();
+            for _ in 0..3 { c.points.push((step, x, dot(&x, &weights(Some(truth))))); }
+        }
+        let found = c.solve().unwrap();
+        for i in 0..3 { assert!((found[i] - truth[i]).abs() < 1e-6, "{found:?}"); }
+        // Nothing is accepted before the load has settled.
+        c.begin(1);
+        for _ in 0..20 { c.second(features(&sample([6.0; 6], 4.0, 2.0))); }
+        c.reading(2.0);
+        assert_eq!((c.count(), c.points.len()), (0, 0));
+        assert!(!plausible(&[1.0, -3.0, 5.0]));
+        assert_eq!(weights(None), START);
     }
 
     #[test]
@@ -238,6 +347,6 @@ mod tests {
         s = sample([10.0; 6], 10.0, 10.0);
         s.cores = 8;
         assert!(features(&s).is_none());
-        assert!(Live::new().step(None, 5.0).is_none());
+        assert!(Live::new(START).step(None, 5.0).is_none());
     }
 }

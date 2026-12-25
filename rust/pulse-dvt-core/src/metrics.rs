@@ -126,7 +126,7 @@ pub async fn simulate(state: &Shared) -> Result<()> {
             s.live_error = 0.4;
             s.system_w = 4.9;
             let load = power::features(s);
-            power::details(s, load, &mut heat, 0.333);
+            power::details(s, load, &power::start_weights(), &mut heat, 0.333);
             s.readings = (t / 20.0) as u64 + 1;
             frames.apply(s);
         });

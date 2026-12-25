@@ -522,7 +522,7 @@ extension Report {
             : "Saniye bazlı. Tekil kare modu kapalıydı veya akış kesildi. Low ve jitter saniyelik ortalamalardan gelir, kare bazlı kayıtlarla kıyaslanamaz."
         return basis + " Low FPS = 1000 / en uzun %1 veya %5 sürelerin ortalaması. Jitter = 100 × ortalama(|ΔFT|) / ortalama(FT)."
             + " Jank, önceki üç karenin ortalamasının iki katını ve 83 ms’yi aşan karedir. Büyük jank 125 ms’yi de aşar."
-            + " ≈ işaretli değerler model tahminidir, sensörü yoktur. CPU ve GPU sıcaklıkları kalibre edilmemiştir."
+            + " ≈ işaretli değerler model tahminidir, sensörü yoktur. CPU ve GPU gücünün payı kalibrasyondan, yapılmadıysa genel A19 Pro değerlerinden gelir. CPU ve GPU sıcaklıkları kalibre edilmemiştir."
             + " Güç ölçümü " + text(coverage, 0) + " sn."
     }
 
