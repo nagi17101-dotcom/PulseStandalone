@@ -21,11 +21,13 @@ final class PictureInPicture: NSObject, ObservableObject,
     private var pool: CVPixelBufferPool?
     private var format: CMVideoFormatDescription?
     private var paused = false
-    // The two layouts of the PC version: a strip and six cores. Drawn at 1.5 times size, about the sharpness a PiP window can show.
-    @Published var cores = UserDefaults.standard.bool(forKey: "hudCores") { didSet { layoutChanged("hudCores", cores) } }
+    // The two layouts of the PC version: 0 a strip, 1 six cores. 2 shows both, since iOS allows one PiP window. Drawn at 1.5 times size, about the sharpness a PiP window can show.
+    @Published var layout = UserDefaults.standard.object(forKey: "hudLayout") as? Int
+        ?? (UserDefaults.standard.bool(forKey: "hudCores") ? 1 : 0) { didSet { layoutChanged("hudLayout", layout) } }
     @Published var details = UserDefaults.standard.bool(forKey: "hudDetails") { didSet { layoutChanged("hudDetails", details) } }
     private let width = 1080
-    private var height: Int { cores ? (details ? 459 : 351) : 270 }
+    private var coresHeight: Int { details ? 459 : 351 }
+    private var height: Int { layout == 0 ? 270 : layout == 1 ? coresHeight : 270 + coresHeight }
     var aspect: CGFloat { CGFloat(width) / CGFloat(height) }
     private var last: (PulseSnapshot, Double?)?
     private var shown = ""
@@ -57,7 +59,7 @@ final class PictureInPicture: NSObject, ObservableObject,
         controller = pip
     }
 
-    private func layoutChanged(_ key: String, _ value: Bool) {
+    private func layoutChanged(_ key: String, _ value: Any) {
         UserDefaults.standard.set(value, forKey: key)
         makePool()
         if let last { render(last.0, recording: last.1) }
@@ -132,7 +134,7 @@ final class PictureInPicture: NSObject, ObservableObject,
         guard !paused, let pool else { return }
         // Everything except FPS changes once a second at most. Do not draw the same picture twice.
         let key = "\(Int(Date().timeIntervalSince1970)) \(sample.source) \(recording != nil) "
-            + (cores ? "" : sample.fps.reading())
+            + (layout == 1 ? "" : sample.fps.reading())
         guard key != shown else { return }
         let renderer = view.display.sampleBufferRenderer
         if renderer.status == .failed { renderer.flush() }
@@ -203,7 +205,12 @@ final class PictureInPicture: NSObject, ObservableObject,
             ctx.fill(CGRect(x: x, y: y, width: w, height: h))
         }
         fill(0, 0, 720, CGFloat(height) / 1.5, 0x0D0F14)
-        if cores { drawCores(ctx, s, recording != nil, fill) } else { drawStrip(ctx, s, recording, fill) }
+        if layout != 1 { drawStrip(ctx, s, recording, fill) }
+        if layout == 2 {
+            fill(16, 179, 688, 2, 0x262C3A)
+            ctx.translateBy(x: 0, y: 180)
+        }
+        if layout != 0 { drawCores(ctx, s, recording != nil && layout == 1, fill) }
         return true
     }
 
@@ -215,11 +222,13 @@ final class PictureInPicture: NSObject, ObservableObject,
     }
 
     private func drawStrip(_ ctx: CGContext, _ s: PulseSnapshot, _ recording: Double?, _ fill: Fill) {
+        let charge = s.charging
         let watts = s.live_w.isFinite ? s.live_w : s.system_w.isFinite ? s.system_w : s.watts
         let game = s.app_cpu.isFinite
         let cells: [(String, String, Int)] = [
             ("FPS", s.fps.reading(), 0x77DFAC),
-            (s.live_w.isFinite ? "≈WATT" : "WATT", s.power == 3 ? "Şarj" : watts.reading(2), 0xF6BB68),
+            charge.map { ($0.whole ? "ŞARJ W" : "PİLE W", $0.watts.reading(1), 0x9BE86B) }
+                ?? (s.live_w.isFinite ? "≈WATT" : "WATT", s.power == 3 ? "Şarj" : watts.reading(2), 0xF6BB68),
             ("PİL °C", s.battery_c.reading(1), 0xFF8982),
             (game ? "OYUN CPU %" : "CPU %", (game ? s.app_cpu : s.cpu).reading(), 0x80B6FF),
             ("GPU %", s.gpu.reading(), 0xBC9BFF)
@@ -249,7 +258,7 @@ final class PictureInPicture: NSObject, ObservableObject,
             let fast = index >= 4
             let color = fast ? 0xC6A1FF : 0x81C4FF
             let x = 120 + CGFloat(index % 3) * 240
-            let y = CGFloat(index / 3) * CGFloat(height) / 3
+            let y = CGFloat(index / 3) * CGFloat(coresHeight) / 3
             write(coreName(index, of: 6), x - 62, y + 44, 34, color, room: 60)
             write(load.isFinite ? load.reading() + "%" : "—", x + 38, y + 44, 40, 0xF4F7FC, room: 120)
             fill(x - 98, y + 79, 196, 11, 0x2A3242)

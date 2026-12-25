@@ -308,7 +308,7 @@ private struct ReportScreen: View {
     private func table(_ rows: [Row]) -> String {
         let columns: [(String, (Row) -> Double?)] = [
             ("t", { $0.t }), ("fps", { $0.fps }), ("temp", { $0.temp }), ("w", { $0.w }), ("mv", { $0.mv }),
-            ("est_live_w", { $0.est_live_w }), ("cpu", { $0.cpu }), ("systemCpu", { $0.systemCpu }),
+            ("est_live_w", { $0.est_live_w }), ("chargeW", { $0.chargeW }), ("cpu", { $0.cpu }), ("systemCpu", { $0.systemCpu }),
             ("ram", { $0.ram }), ("gpu", { $0.gpu }), ("renderer", { $0.renderer }), ("tiler", { $0.tiler }),
             ("est_e_mhz", { $0.est_e_mhz }), ("est_p_mhz", { $0.est_p_mhz }), ("est_gpu_mhz", { $0.est_gpu_mhz }),
             ("cpuW", { $0.cpuW }), ("gpuW", { $0.gpuW }), ("est_cpu_temp_c", { $0.est_cpu_temp_c }),
@@ -499,6 +499,10 @@ extension Report {
         speed += [["Ort. / zirve RAM", text(ram.mean) + " / " + text(ram.peak, 0, " MiB")],
                   ["Verimlilik", text(efficiency, 2, " FPS/W")]]
         list.append(ReportGroup(title: "Performans", color: Tone.fps, rows: speed))
+        var charge = [[String]]()
+        if rows.contains(where: { $0.chargeW != nil }) {
+            charge.append(pair("Şarjdan çekilen", " W", 2) { $0.chargeW })
+        }
         list.append(ReportGroup(title: "Batarya", color: Tone.watt, rows: [
             ["Ölçülen", text(watts, 2, " W"), text(peakWatts, 2, " W")],
             ["≈ Tahmin dahil", text(liveWatts, 2, " W"), text(livePeak, 2, " W")],
@@ -506,7 +510,7 @@ extension Report {
             ["Enerji", text(wattHours, 4, " Wh")], ["Ort. voltaj", text(volts.mean, 0, " mV")],
             ["Min. / maks. voltaj", text(volts.least) + " / " + text(volts.peak, 0, " mV")],
             ["Voltaj değişimi (medyan)", text(voltageCadence, 1, " sn")],
-            ["İlk / zirve sıcaklık", text(startTemp, 1) + " / " + text(extent { $0.temp }.peak, 1, " °C")]]))
+            ["İlk / zirve sıcaklık", text(startTemp, 1) + " / " + text(extent { $0.temp }.peak, 1, " °C")]] + charge))
         return list
     }
 

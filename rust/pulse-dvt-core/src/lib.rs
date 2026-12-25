@@ -38,6 +38,7 @@ pub struct PulseSnapshot {
     live_w: f64,
     live_error: f64,
     system_w: f64,
+    input_w: f64,
     e_mhz: f64,
     p_mhz: f64,
     gpu_mhz: f64,
@@ -75,7 +76,7 @@ impl Default for PulseSnapshot {
             frame_ms: f64::NAN, watts: f64::NAN, amps: f64::NAN, volts: f64::NAN,
             battery_c: f64::NAN, cpu: f64::NAN, app_cpu: f64::NAN, app_ram: f64::NAN,
             gpu: f64::NAN, renderer: f64::NAN, tiler: f64::NAN,
-            live_w: f64::NAN, live_error: f64::NAN, system_w: f64::NAN,
+            live_w: f64::NAN, live_error: f64::NAN, system_w: f64::NAN, input_w: f64::NAN,
             e_mhz: f64::NAN, p_mhz: f64::NAN, gpu_mhz: f64::NAN, e_w: f64::NAN,
             p_w: f64::NAN, gpu_w: f64::NAN, cpu_c: f64::NAN, gpu_c: f64::NAN,
             own_cpu: f64::NAN,
@@ -106,7 +107,8 @@ impl PulseSnapshot {
     fn clear_power(&mut self) {
         self.clear_details();
         for slot in [&mut self.watts, &mut self.amps, &mut self.volts, &mut self.battery_c,
-                     &mut self.live_w, &mut self.live_error, &mut self.system_w] { *slot = f64::NAN; }
+                     &mut self.live_w, &mut self.live_error, &mut self.system_w,
+                     &mut self.input_w] { *slot = f64::NAN; }
     }
 
     fn clear_load(&mut self) {
@@ -398,7 +400,7 @@ mod tests {
 
     #[test]
     fn abi() {
-        assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 336);
+        assert_eq!(std::mem::size_of::<super::PulseSnapshot>(), 344);
         assert!(super::pulse_snapshot().fps.is_nan());
     }
 }

@@ -34,6 +34,8 @@ struct Row: Codable {
     var est_cpu_temp_c: Double?
     var est_gpu_temp_c: Double?
     var external: Bool?
+    /// Drawn from the charger.
+    var chargeW: Double?
     var pulseCpu: Double?
 }
 

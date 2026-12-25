@@ -36,10 +36,10 @@ iOS 17 ve üzeri iPhone’lar için SwiftUI paneli, Rust çekirdeği ve 3 Hz Pic
 | Toplu FPS | Tekil kare modu kapalıysa, ham akış açılamaz veya kesilirse ayrı DVT Graphics bağlantısından Core Animation FPS. Low, jitter ve kare süresi gösterilmez. Kesilen ham akış 30 saniye sonra yeniden denenir. |
 | Oyunlar | Liste installation_proxy servisinden, açma Instruments processcontrol kanalından yapılır. PiP önce açılır. Simgeler springboardservices servisinden bir kez alınır, önbellekte tutulur ve haftada bir yenilenir. |
 | Yalnızca oyunun kareleri | Deneme aşamasında. Oyun, görünmez Metal HUD ve HUD günlüğü açık olarak yeniden başlatılır. Kare süreleri oyunun processcontrol kanalından gelen çıktısından okunur. Gelmezse veya 5 saniye kesilirse ekran olaylarına dönülür. Raporda oyundan gelmeyen saniyelerin FPS ve kareleri sayılmaz. |
-| Güç | Diagnostics Relay üzerinden IOPMPowerSource, yoksa AppleSmartBattery. `SystemLoad` telefonun toplam gücüdür. Mutlak V × A pil uçlarındaki anlık güçtür. İşleme özgü güç değildir. Eksik veriler çizgiyle gösterilir. |
+| Güç | Diagnostics Relay üzerinden IOPMPowerSource, yoksa AppleSmartBattery. `SystemLoad` telefonun toplam gücüdür. Şarjdayken `SystemPowerIn` şarj aletinden çekilen güçtür, yoksa pile giren V × A gösterilir. Mutlak V × A pil uçlarındaki anlık güçtür. İşleme özgü güç değildir. Eksik veriler çizgiyle gösterilir. |
 | CPU, GPU, RAM | Instruments sysmontap ve Graphics kanalları, saniyede bir. Uygulama satırı o anda işlemciyi en çok kullanan uygulamadır. |
 | Pil ve termal durum | UIDevice ve ProcessInfo. Mock sırasında da gerçektir. |
-| PiP | 1080 × 270 (Genel), 351 veya 459 (Çekirdekler) BGRA havuzu. Yalnızca görüntü değişince, arka planda en fazla 2 Hz çizilir, en fazla beş tampon. CPU ve GPU maliyeti gerçek cihazda profillenmelidir. |
+| PiP | 1080 × 270 (Genel), 351 veya 459 (Çekirdek), 621 veya 729 (İkisi) BGRA havuzu. Yalnızca görüntü değişince, arka planda en fazla 2 Hz çizilir, en fazla beş tampon. CPU ve GPU maliyeti gerçek cihazda profillenmelidir. |
 
 Kronolojik olmayan olaylar ve 1 ms altındaki yinelenen aralıklar yok sayılır. Üç saniyeyi aşan kopuklukta pencere sıfırlanır. Son güncelleme üç saniyeden eskiyse FPS gizlenir. DVT protokolleri iOS sürümlerine göre değişebilir.
 

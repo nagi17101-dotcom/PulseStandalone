@@ -112,8 +112,10 @@ fn flag(d: &Dictionary, name: &str) -> bool {
 }
 
 // What the whole phone uses, in watts. The battery current is one instant, this is steadier.
-fn system_load(d: &Dictionary) -> Option<f64> {
-    let mw = d.get("PowerTelemetryData")?.as_dictionary()?.get("SystemLoad")?.as_unsigned_integer()?;
+fn system_load(d: &Dictionary) -> Option<f64> { telemetry(d, "SystemLoad") }
+
+fn telemetry(d: &Dictionary, name: &str) -> Option<f64> {
+    let mw = d.get("PowerTelemetryData")?.as_dictionary()?.get(name)?.as_unsigned_integer()?;
     (1..=50_000).contains(&mw).then(|| mw as f64 / 1000.0)
 }
 
@@ -188,6 +190,7 @@ async fn battery(state: &Shared, relay: Option<DiagnosticsRelayClient>) {
             s.amps = i;
             s.watts = (v * i).abs();
             s.system_w = system.unwrap_or(f64::NAN);
+            s.input_w = if external { telemetry(&d, "SystemPowerIn").unwrap_or(f64::NAN) } else { f64::NAN };
             s.power = if external { 3 } else { 1 };
             // On a charger the battery current says nothing about the phone's use.
             let load = features(s);
@@ -363,9 +366,12 @@ mod tests {
         assert!(!flag(&d, "ExternalConnected"));
         let mut inner = Dictionary::new();
         inner.insert("SystemLoad".into(), Value::from(5230u64));
+        inner.insert("SystemPowerIn".into(), Value::from(18400u64));
         d.insert("PowerTelemetryData".into(), Value::Dictionary(inner));
         d.insert("ExternalConnected".into(), Value::from(true));
         assert_eq!(system_load(&d), Some(5.23));
+        assert_eq!(telemetry(&d, "SystemPowerIn"), Some(18.4));
+        assert_eq!(telemetry(&d, "Other"), None);
         assert!(flag(&d, "ExternalConnected"));
     }
 

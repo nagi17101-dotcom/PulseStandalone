@@ -12,7 +12,8 @@ typedef struct {
     double fps, low1, low5, jitter, frame_ms, watts, amps, volts;
     double battery_c, cpu, app_cpu, app_ram, gpu, renderer, tiler;
     // live_w estimates system_w between its readings, about 20 s apart.
-    double live_w, live_error, system_w;
+    // input_w is what the phone draws from the charger.
+    double live_w, live_error, system_w, input_w;
     // Estimated clocks (MHz), power (W) and temperatures. None of these has a sensor.
     double e_mhz, p_mhz, gpu_mhz, e_w, p_w, gpu_w, cpu_c, gpu_c;
     // Pulse itself, percent of all cores.

@@ -527,8 +527,15 @@ extension PulseSnapshot {
     /// ≈ marks an estimate that moves every second. Without it the gauge value is shown.
     var powerText: String {
         if live_w.isFinite { return "≈" + live_w.reading(1) + " W" }
-        if power == 3 { return "Şarjda" }
+        if power == 3 { return charging.map { $0.watts.reading(1) + " W" } ?? "Şarjda" }
         return (system_w.isFinite ? system_w : watts).reading(1) + " W"
+    }
+
+    /// What the charger gives, or without that reading only what flows into the battery.
+    var charging: (watts: Double, whole: Bool)? {
+        guard power == 3 else { return nil }
+        if input_w.isFinite { return (input_w, true) }
+        return amps > 0 && volts.isFinite ? (amps * volts, false) : nil
     }
 
     /// Share of the cluster's estimated power, by load.

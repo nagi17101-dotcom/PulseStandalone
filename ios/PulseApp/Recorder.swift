@@ -140,6 +140,7 @@ final class Recorder: ObservableObject {
         }
         row.temp = value(s.battery_c)
         row.external = s.power == 3
+        row.chargeW = value(s.input_w, 1000)
         if s.power != 3 {
             row.w = value(s.system_w.isFinite ? s.system_w : s.watts, 1000)
             row.est_live_w = value(s.live_w, 1000)

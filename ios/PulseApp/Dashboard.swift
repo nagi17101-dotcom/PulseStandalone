@@ -92,9 +92,10 @@ struct Dashboard: View {
                     Preview(hud: hud).aspectRatio(hud.aspect, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     HStack {
-                        Picker("Görünüm", selection: $hud.cores) {
-                            Text("Genel").tag(false)
-                            Text("Çekirdekler").tag(true)
+                        Picker("Görünüm", selection: $hud.layout) {
+                            Text("Genel").tag(0)
+                            Text("Çekirdek").tag(1)
+                            Text("İkisi").tag(2)
                         }.pickerStyle(.segmented)
                         Toggle("Detaylı", isOn: $hud.details).toggleStyle(.button).font(.subheadline)
                     }
@@ -161,8 +162,8 @@ struct Dashboard: View {
                 }.card()
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        metric("CANLI GÜÇ", s.powerText)
-                        metric("ÖLÇÜLEN", s.system_w.reading(2) + " W")
+                        metric(s.charging.map { $0.whole ? "ŞARJ GÜCÜ" : "PİLE GİREN" } ?? "CANLI GÜÇ", s.powerText)
+                        metric(s.power == 3 ? "TELEFON" : "ÖLÇÜLEN", s.system_w.reading(2) + " W")
                         metric("PİL ISISI", s.battery_c.reading(1) + " °C")
                     }
                     HStack {
@@ -179,7 +180,7 @@ struct Dashboard: View {
                     Label(model.battery, systemImage: "battery.75percent")
                     Label("Termal durum · \(model.thermal)", systemImage: "thermometer.medium")
                     Text(s.power == 2 ? "Sentetik güç · Gerçek pil ve sıcaklık durumu" :
-                            s.power == 3 ? "Şarjda · Tahmin durduruldu" : s.power == 1 ? "Pil uçlarındaki güç · |V × A|" : "Güç verisi yok")
+                            s.power == 3 ? (s.input_w.isFinite ? "Şarjda · Şarj aletinden çekilen toplam güç" : "Şarjda · Şarj aletinin verdiği güç okunamıyor") : s.power == 1 ? "Pil uçlarındaki güç · |V × A|" : "Güç verisi yok")
                         .font(.caption).foregroundStyle(.secondary)
                 }.card()
                 if model.running {
